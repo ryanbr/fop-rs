@@ -2503,6 +2503,31 @@ fn report_line_endings(quiet: bool, no_color: bool, dry_run: bool) {
     }
 }
 
+/// The repository lock for one phase of a run, or `None` when `--no-repo-lock`
+/// was passed or the filesystem cannot lock.
+///
+/// Every path that rewrites a list needs it, not only the directory sort:
+/// `--check-file` writes, commits and pushes, and the `--fix-typos` scan
+/// rewrites whole files from content it read earlier, which is the one shape
+/// that can revert another FOP's commit rather than merely race it.
+///
+/// One phase at a time, and the returned guard has to be dropped before the
+/// next phase asks: `flock` is not reentrant, so two live guards in one run
+/// would leave FOP waiting its 600s out on itself. That is the trap the
+/// publish scripts carry `--no-repo-lock` to avoid.
+fn phase_lock(location: &Path, no_repo_lock: bool, quiet: bool) -> Option<fop_lock::RepoLock> {
+    if no_repo_lock {
+        return None;
+    }
+    match fop_lock::acquire(location, quiet) {
+        fop_lock::LockOutcome::Held(lock) => Some(lock),
+        fop_lock::LockOutcome::NotNeeded => None,
+        // Another FOP never let go. Stop rather than write unserialised;
+        // fop_lock explains why giving up costs nothing but a deferral.
+        fop_lock::LockOutcome::TimedOut => std::process::exit(1),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_location(
     location: &Path,
@@ -2564,17 +2589,7 @@ fn process_location(
     // committing and pushing -- the whole window in which a concurrent run
     // loses an append or wedges the repository. See fop_lock for the measured
     // failures this prevents.
-    let _repo_lock = if no_repo_lock {
-        None
-    } else {
-        match fop_lock::acquire(location, quiet) {
-            fop_lock::LockOutcome::Held(lock) => Some(lock),
-            fop_lock::LockOutcome::NotNeeded => None,
-            // Another FOP never let go. Stop rather than sort unserialised;
-            // fop_lock explains why giving up costs nothing but a deferral.
-            fop_lock::LockOutcome::TimedOut => std::process::exit(1),
-        }
-    };
+    let _repo_lock = phase_lock(location, no_repo_lock, quiet);
 
     // Checked after the lock, not before: a wedge the other FOP is in the middle
     // of clearing is not this run's problem, and holding the lock means the
@@ -3543,6 +3558,9 @@ fn main() {
         let files_with_typos = AtomicUsize::new(0);
 
         for location in &locations {
+            // Dropped at the end of this iteration, before the sort below asks
+            // for it again.
+            let _typo_lock = phase_lock(location, args.no_repo_lock, args.quiet);
             let typo_root = canonical_root(location);
             let entries: Vec<_> = WalkDir::new(location)
                 .into_iter()
@@ -3632,6 +3650,10 @@ fn main() {
             eprintln!("{} does not exist or is not a file.", file_path.display());
             return;
         }
+
+        // The same window the directory path locks: this mode sorts, writes,
+        // adds checksums and commits, and did all of it unserialised.
+        let _repo_lock = phase_lock(containing_dir(file_path), args.no_repo_lock, args.quiet);
 
         if !args.quiet {
             println!("Processing file: {}", file_path.display());

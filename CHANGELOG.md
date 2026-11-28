@@ -4,6 +4,17 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- `--check-file` and the `--fix-typos` scan take the repository lock, which
+  only the directory sort did. Both write lists: `--check-file` sorts, writes,
+  adds checksums and commits, and the typo scan rewrites a whole file from
+  content it read earlier -- the one shape that can revert another FOP's
+  commit rather than merely race it. A manual run can now wait on a publish,
+  and stops after the ten minutes rather than writing unserialised; the
+  publish scripts are unaffected, since they hold the lock themselves and pass
+  `--no-repo-lock`. One phase at a time and each guard dropped before the next
+  phase asks, because `flock` is not reentrant and a run doing both would
+  otherwise wait its ten minutes out on itself.
+
 - `^^` in a network rule's pattern is reported as a typo, and fixed under
   `--fix-typos`, beside the `$$`, `,,` and `..` it already knew. `^` stands
   for one separator character or the end of the address, so a second asks for
