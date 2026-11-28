@@ -1960,6 +1960,45 @@ fn report_unresolved_merge(base_cmd: &[String]) -> ! {
 /// one, since on a busy repository the retry can lose the same race again.
 const PUSH_RETRIES: usize = 5;
 
+/// How many times the fetch is tried when it fails for a reason that reads as
+/// the network, and how long between: 2s, then 4s, so a blip of a few seconds
+/// costs one run its wait rather than its publish. Short on purpose -- the
+/// repository lock is held throughout, and the loops come back in minutes
+/// anyway, so a longer outage is better left to the next run.
+const FETCH_RETRIES: usize = 3;
+const FETCH_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Does a git failure read as the network rather than the repository?
+///
+/// Only these are worth asking again. A conflict, a missing upstream or a key
+/// git will not accept are answers, not outages, and retrying them wastes the
+/// wait and holds the lock for nothing.
+pub(crate) fn transient_network_failure(stderr: &str) -> bool {
+    // An unusable key says "Could not read from remote repository" too, so the
+    // refusals are checked first.
+    const SETTLED: [&str; 3] = ["Permission denied", "publickey", "Repository not found"];
+    if SETTLED.iter().any(|s| stderr.contains(s)) {
+        return false;
+    }
+    // Not "Could not read from remote repository": git prints that for any
+    // transport failure, a misspelt path included, and every real outage also
+    // prints the cause below it -- so keying on the cause costs nothing and
+    // stops a bad remote spending the wait.
+    const TRANSIENT: [&str; 10] = [
+        "Could not resolve hostname",
+        "Temporary failure in name resolution",
+        "Connection timed out",
+        "Connection refused",
+        "Connection reset",
+        "Operation timed out",
+        "The remote end hung up unexpectedly",
+        "kex_exchange_identification",
+        "Failed to connect",
+        "early EOF",
+    ];
+    TRANSIENT.iter().any(|s| stderr.contains(s))
+}
+
 /// Attempt rebase and retry push after initial push failure. Whether the
 /// commit was published.
 #[allow(clippy::too_many_arguments)]
@@ -1978,11 +2017,39 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
         }
     }
     for attempt in 1..=PUSH_RETRIES {
-        let Ok(output) = fetch_and_rebase(base_cmd, repo, true) else {
+        let Ok(mut output) = fetch_and_rebase(base_cmd, repo, true) else {
             eprintln!("Rebase failed to execute. Run manually:");
             eprintln!("    git pull --rebase --autostash && git push");
             return false;
         };
+
+        // A fetch that never reached the remote is worth asking again, and it
+        // is safe to: `fetch_and_rebase` returns the fetch's own failure
+        // before the rebase begins, so the working tree is untouched and there
+        // is nothing to undo between tries.
+        let mut tries = 1;
+        while !output.status.success()
+            && tries < FETCH_RETRIES
+            && transient_network_failure(&String::from_utf8_lossy(&output.stderr))
+        {
+            let wait = FETCH_RETRY_WAIT * tries as u32;
+            if !quiet {
+                eprintln!(
+                    "Could not reach the remote. Trying again in {}s ({} of {})...",
+                    wait.as_secs(),
+                    tries + 1,
+                    FETCH_RETRIES
+                );
+            }
+            std::thread::sleep(wait);
+            tries += 1;
+            let Ok(again) = fetch_and_rebase(base_cmd, repo, true) else {
+                eprintln!("Rebase failed to execute. Run manually:");
+                eprintln!("    git pull --rebase --autostash && git push");
+                return false;
+            };
+            output = again;
+        }
 
         if !output.status.success() {
             let stderr_text = String::from_utf8_lossy(&output.stderr);

@@ -4,6 +4,22 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- A push that failed because the remote could not be reached is tried again:
+  the fetch that follows it gets up to three attempts, 2s then 4s apart. Only
+  the five push retries existed before, and those are spent only on a rejected
+  push -- a race -- so an outage got one attempt and the run stopped. It is
+  safe to repeat because `fetch_and_rebase` returns the fetch's own failure
+  before the rebase begins, leaving the working tree untouched between tries.
+  Judged on the cause git prints, not on "Could not read from remote
+  repository", which git prints for a misspelt remote as well: a refused key,
+  a repository that is not there and a conflict are answers rather than
+  outages, and asking again would hold the lock for nothing. Measured: a DNS
+  failure retries twice and gives up, a bad remote path does not retry at all.
+  Worth knowing that the wait is the three attempts as well as the 6s between
+  them -- a resolver that hangs rather than failing took 47s in total -- and
+  the lock is held throughout, so a longer outage is still left to the next
+  run, which publishes the backlog.
+
 - `--check-file` and the `--fix-typos` scan take the repository lock, which
   only the directory sort did. Both write lists: `--check-file` sorts, writes,
   adds checksums and commits, and the typo scan rewrites a whole file from

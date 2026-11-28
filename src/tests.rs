@@ -7092,3 +7092,47 @@ fn test_one_big_merge_does_not_fill_the_whole_pr_body() {
     // The tally still counts rules, and the big entry accounts for 49 of them.
     assert!(body.contains("- ... and 41 more"), "{}", body);
 }
+
+#[test]
+fn test_only_a_network_failure_is_worth_fetching_again() {
+    // The retry exists for an outage of a few seconds. An answer from the
+    // remote -- a refused key, a repository that is not there -- is not one,
+    // and asking again just holds the repository lock for nothing.
+    use crate::fop_git::transient_network_failure;
+
+    for stderr in [
+        // What the publish actually hit: DNS went away for a moment. Note the
+        // "access rights" line, which a settled refusal prints too, so the
+        // matcher cannot key on that.
+        "ssh: Could not resolve hostname github.com: Temporary failure in name resolution\r\n\
+         fatal: Could not read from remote repository.\n\n\
+         Please make sure you have the correct access rights\nand the repository exists.\n",
+        "ssh: connect to host github.com port 22: Connection timed out\nfatal: Could not read from remote repository.\n",
+        "ssh: connect to host github.com port 22: Connection refused\n",
+        "kex_exchange_identification: Connection closed by remote host\n",
+        "fatal: unable to access 'https://github.com/x/y.git/': Failed to connect to github.com port 443\n",
+        "fatal: the remote end hung up unexpectedly\nfatal: early EOF\n",
+    ] {
+        assert!(transient_network_failure(stderr), "should retry: {:?}", stderr);
+    }
+
+    for stderr in [
+        // Settled answers, including the one that also prints "Could not read
+        // from remote repository" -- which is why the refusals are tested
+        // first.
+        "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n",
+        "ERROR: Repository not found.\nfatal: Could not read from remote repository.\n",
+        // A misspelt remote prints the same generic line an outage does, with
+        // no cause under it, so the cause is what the matcher keys on.
+        "fatal: '/nonexistent/path/x.git' does not appear to be a git repository\n\
+         fatal: Could not read from remote repository.\n",
+        "CONFLICT (content): Merge conflict in easylist/easylist_adservers.txt\n",
+        "fatal: You have divergent branches and need to specify how to reconcile them.\n",
+        "error: could not apply a1b2c3d... M: Update\n",
+        "fatal: The current branch master has no upstream branch.\n",
+        "",
+    ] {
+        assert!(!transient_network_failure(stderr), "should not retry: {:?}", stderr);
+    }
+}
+
