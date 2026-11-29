@@ -224,7 +224,9 @@ git-pr-branch =
 # Convert trusted scriptlets to non-trusted when value is safe
 convert-trusted = false
 
-# Rebase-and-retry cycles after a push the remote rejected, 1-20 (default 5)
+# Rebase-and-retry cycles after a push the remote rejected, 1-20 (default 5).
+# Both retry keys need `rebase-on-fail` left on: with it off, a rejected push
+# is reported and nothing is retried
 push-retries = 5
 # Fetch attempts when the remote cannot be reached, 1-10 (default 3), 2s apart
 # and widening. The fetch retry sits inside each push cycle, so the two

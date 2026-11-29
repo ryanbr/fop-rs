@@ -29,7 +29,8 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   retrying keeps every other FOP queued behind it; one is the floor, since zero
   would mean not pushing or not fetching at all, which `--no-commit` and
   `--no-rebase-on-fail` already say. A malformed line is ignored rather than
-  fatal, as `threads` is.
+  fatal, as `threads` is. Both need `rebase-on-fail` left on, which gates the
+  retry path entirely.
 
 - A push that failed because the remote could not be reached is tried again:
   the fetch that follows it gets up to three attempts, 2s then 4s apart. Only

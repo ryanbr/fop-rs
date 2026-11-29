@@ -3329,6 +3329,9 @@ fn main() {
         return;
     }
 
+    // Retry limits from the config, before anything can push.
+    fop_git::set_retry_limits(args.push_retries, args.fetch_retries);
+
     // Size the rayon pool before anything touches it.
     //
     // Work is parallelised one task per file, but the default pool is one
@@ -3353,9 +3356,6 @@ fn main() {
     // uncapped behaviour this cap exists to avoid -- and `RAYON_NUM_THREADS:
     // ${{ inputs.threads }}` with the input unset is a common CI shape.
     //
-    // Retry limits from the config, before anything can push.
-    fop_git::set_retry_limits(args.push_retries, args.fetch_retries);
-
     // `--threads` (or `threads` in .fopconfig) wins over RAYON_NUM_THREADS:
     // both name the same pool, and fop's own setting is the more specific of
     // the two. Either overrides the cap -- it is a default for the workload fop
