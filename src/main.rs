@@ -413,6 +413,10 @@ struct Args {
     commit_all: bool,
     /// Worker threads for the rayon pool. None means size it automatically.
     threads: Option<usize>,
+    /// Rebase-and-retry cycles after a rejected push, and fetch attempts when
+    /// the remote cannot be reached. None leaves FOP's own limits.
+    push_retries: Option<usize>,
+    fetch_retries: Option<usize>,
     /// Mask URLs in commit messages: 1=`[.]`, 2=`(.)`, 3=` ` (space)
     commit_mask: Option<u8>,
     /// If non-empty, only apply commit_mask when current git user.name is in this list (lowercased).
@@ -873,6 +877,14 @@ impl Args {
                 .get("threads")
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|&n| n >= 1),
+            // Same rule, and `fop_git::set_retry_limits` bounds what it takes:
+            // both are spent while the repository lock is held.
+            push_retries: config
+                .get("push-retries")
+                .and_then(|v| v.trim().parse::<usize>().ok()),
+            fetch_retries: config
+                .get("fetch-retries")
+                .and_then(|v| v.trim().parse::<usize>().ok()),
             commit_mask: config.get("commit-mask")
                 .and_then(|s| s.trim().parse::<u8>().ok()),
             // `parse_list` already trims and drops empty entries — important
@@ -3341,6 +3353,9 @@ fn main() {
     // uncapped behaviour this cap exists to avoid -- and `RAYON_NUM_THREADS:
     // ${{ inputs.threads }}` with the input unset is a common CI shape.
     //
+    // Retry limits from the config, before anything can push.
+    fop_git::set_retry_limits(args.push_retries, args.fetch_retries);
+
     // `--threads` (or `threads` in .fopconfig) wins over RAYON_NUM_THREADS:
     // both name the same pool, and fop's own setting is the more specific of
     // the two. Either overrides the cap -- it is a default for the workload fop

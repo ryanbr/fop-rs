@@ -10,6 +10,17 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   easylist -- announcing that nothing had happened. The count is still printed
   when something was fixed, with the per-line before and after.
 
+- `push-retries` and `fetch-retries` in `.fopconfig` set what FOP had fixed at
+  5 and 3. What is worth waiting for depends on the remote: a race is common
+  against a busy shared repository and an outage brief against GitHub, while a
+  self-hosted remote on a poor link may want the fetch tried more often and a
+  quiet clone with one publisher needs neither. Bounded at 1-20 and 1-10,
+  because both are spent while the repository lock is held and a run that keeps
+  retrying keeps every other FOP queued behind it; one is the floor, since zero
+  would mean not pushing or not fetching at all, which `--no-commit` and
+  `--no-rebase-on-fail` already say. A malformed line is ignored rather than
+  fatal, as `threads` is.
+
 - A push that failed because the remote could not be reached is tried again:
   the fetch that follows it gets up to three attempts, 2s then 4s apart. Only
   the five push retries existed before, and those are spent only on a rejected

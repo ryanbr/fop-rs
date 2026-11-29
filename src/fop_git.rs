@@ -1958,14 +1958,55 @@ fn report_unresolved_merge(base_cmd: &[String]) -> ! {
 
 /// Push attempts after the first fails, each after a fresh rebase. More than
 /// one, since on a busy repository the retry can lose the same race again.
-const PUSH_RETRIES: usize = 5;
+/// Rebase-and-retry cycles after a rejected push, and fetch attempts when the
+/// remote cannot be reached. Both are settable in `.fopconfig`, since what is
+/// worth waiting for depends on the remote: easylist pushes to GitHub over
+/// ssh, where a race is common and an outage brief, but a self-hosted remote
+/// on a flaky link may want the fetch tried more often, and a quiet clone with
+/// one publisher needs neither.
+static PUSH_RETRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(5);
+static FETCH_RETRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(3);
+
+/// Apply `push-retries` and `fetch-retries` from the config, each bounded.
+///
+/// Bounded because both are spent with the repository lock held: a run that
+/// keeps retrying keeps every other FOP queued behind it, and a waiting FOP
+/// gives up after ten minutes. One is the floor -- a single attempt, no retry
+/// -- since zero would mean not pushing or not fetching at all, which is what
+/// `--no-commit` and `--no-rebase-on-fail` are for.
+pub fn set_retry_limits(push: Option<usize>, fetch: Option<usize>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(n) = push {
+        PUSH_RETRIES.store(n.clamp(1, 20), Relaxed);
+    }
+    if let Some(n) = fetch {
+        FETCH_RETRIES.store(n.clamp(1, 10), Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn push_retries_for_test() -> usize {
+    push_retries()
+}
+
+#[cfg(test)]
+pub(crate) fn fetch_retries_for_test() -> usize {
+    fetch_retries()
+}
+
+fn push_retries() -> usize {
+    PUSH_RETRIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn fetch_retries() -> usize {
+    FETCH_RETRIES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// How many times the fetch is tried when it fails for a reason that reads as
 /// the network, and how long between: 2s, then 4s, so a blip of a few seconds
 /// costs one run its wait rather than its publish. Short on purpose -- the
 /// repository lock is held throughout, and the loops come back in minutes
 /// anyway, so a longer outage is better left to the next run.
-const FETCH_RETRIES: usize = 3;
 const FETCH_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Does a git failure read as the network rather than the repository?
@@ -2027,7 +2068,7 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
             eprintln!("Push failed. Attempting rebase...");
         }
     }
-    for attempt in 1..=PUSH_RETRIES {
+    for attempt in 1..=push_retries() {
         let Ok(mut output) = fetch_and_rebase(base_cmd, repo, true) else {
             eprintln!("Rebase failed to execute. Run manually:");
             eprintln!("    git pull --rebase --autostash && git push");
@@ -2040,7 +2081,7 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
         // is nothing to undo between tries.
         let mut tries = 1;
         while !output.status.success()
-            && tries < FETCH_RETRIES
+            && tries < fetch_retries()
             && transient_network_failure(&String::from_utf8_lossy(&output.stderr))
         {
             let wait = FETCH_RETRY_WAIT * tries as u32;
@@ -2049,7 +2090,7 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
                     "Could not reach the remote. Trying again in {}s ({} of {})...",
                     wait.as_secs(),
                     tries + 1,
-                    FETCH_RETRIES
+                    fetch_retries()
                 );
             }
             std::thread::sleep(wait);
@@ -2140,9 +2181,9 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
         }
 
         let stderr_text = String::from_utf8_lossy(&retry.stderr);
-        if remote_moved_on(&stderr_text) && attempt < PUSH_RETRIES {
+        if remote_moved_on(&stderr_text) && attempt < push_retries() {
             if !quiet {
-                eprintln!("The remote moved on again. Retrying ({}/{})...", attempt + 1, PUSH_RETRIES);
+                eprintln!("The remote moved on again. Retrying ({}/{})...", attempt + 1, push_retries());
             }
             continue;
         }
@@ -2157,7 +2198,7 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
             eprintln!("\nPush failed: branch '{}' has no upstream — your commit was NOT published.", branch);
             print_no_upstream_advice(base_cmd, &branch, &head, "");
         } else {
-            eprintln!("\nPush still failed after rebasing ({} of {} retries used). Suggested fix:", attempt, PUSH_RETRIES);
+            eprintln!("\nPush still failed after rebasing ({} of {} retries used). Suggested fix:", attempt, push_retries());
             eprintln!("    git pull --rebase --autostash");
             eprintln!("    git push");
         }

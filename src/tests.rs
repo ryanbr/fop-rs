@@ -7143,3 +7143,30 @@ fn test_only_a_network_failure_is_worth_fetching_again() {
     }
 }
 
+
+#[test]
+fn test_the_retry_limits_come_from_the_config_within_bounds() {
+    // Both limits are spent with the repository lock held, so a config line
+    // cannot ask for an unbounded wait: one is the floor, since zero would
+    // mean not pushing or not fetching at all, and the ceilings keep a run
+    // from queueing every other FOP behind it.
+    use crate::fop_git::{fetch_retries_for_test, push_retries_for_test, set_retry_limits};
+    let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (push_was, fetch_was) = (push_retries_for_test(), fetch_retries_for_test());
+
+    // What FOP ships with, when the config says nothing.
+    set_retry_limits(None, None);
+    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (push_was, fetch_was));
+
+    set_retry_limits(Some(8), Some(6));
+    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (8, 6));
+
+    // Zero and the absurd are pulled back to the bounds rather than refused:
+    // a malformed line should not stop a sort.
+    set_retry_limits(Some(0), Some(0));
+    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (1, 1));
+    set_retry_limits(Some(10_000), Some(10_000));
+    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (20, 10));
+
+    set_retry_limits(Some(push_was), Some(fetch_was));
+}
