@@ -4,6 +4,25 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- The cosmetic typo fixes skip a slash-delimited regex rule. Inside one, `#`,
+  `,` and `..` are regex syntax: uAssets carries a `$doc` rule whose pattern
+  ends `\/#[A-Z][a-z]{5,}@[a-z]+\.com$/`, and the single-`#` fix read the
+  `#[A-Z]` as a cosmetic rule missing its second `#` and rewrote it to `##`,
+  corrupting a live rule. `fix_double_separator` already carried that guard;
+  it is now one `is_regex_rule` both use, and a regex rule's options are still
+  checked -- only its pattern is off limits.
+- The wrong-domain-separator fix only looks at the options. The `|` it keys on
+  was meant to continue a `domain=` list, but `||` opens a network rule's host
+  anchor too, so a comma anywhere in a pattern was rewritten: AdGuard's own
+  list carries `@@||cloudssh.us,kissmanga.in^$generichide`, which matches
+  nothing because a hostname cannot hold a comma, and the "repair" to
+  `|kissmanga.in` was just as dead. A comma in a query string went the same
+  way.
+- Both were found by running the scan over current sources rather than
+  reasoning about it: 189 AdGuard filter files and 35 uAssets files (387k
+  lines, 17.6k scriptlet rules) now draw one claim between them, and it is a
+  real typo -- `odstranitvirus.cz,,utanvirus.se` in uAssets' badware.txt.
+
 - The double-comma fix no longer rewrites scriptlet arguments. It ran over the
   whole rule although its own note said "in domain list", so a comma run after
   the cosmetic separator -- where a comma is data, not a separator -- was

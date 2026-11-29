@@ -7429,3 +7429,87 @@ fn test_double_comma_fix_leaves_scriptlet_arguments_alone() {
     let escaped = "k.com\\,,l.com##.ad";
     assert_eq!(crate::fop_typos::fix_all_typos(escaped).0, escaped);
 }
+
+/// A `domain=` list is an option, so the comma this rule fixes is always in
+/// the options. The `|` alternative meant for continuing a list also matched
+/// the `||` host anchor, so a comma anywhere in a pattern was rewritten --
+/// found by running the scan over 189 AdGuard filter files, where this was its
+/// one and only claim.
+#[test]
+fn test_wrong_domain_separator_stays_in_the_options() {
+    for line in [
+        // AdGuard's own list carries this. It matches nothing -- a hostname
+        // cannot hold a comma -- and `|` mid-pattern is not a separator, so
+        // the rewrite was just as dead as the original.
+        "@@||cloudssh.us,kissmanga.in^$generichide",
+        // A query string holding what looks like a domain list.
+        "||example.com/ads?domain=a.com,b.com",
+        "||example.com/ads?domain=a.com,b.com$script",
+        // A regex pattern carrying its own `$`.
+        "/\\?domain=a.com,b.com/$script",
+    ] {
+        let (fixed, typos) = crate::fop_typos::fix_all_typos(line);
+        assert_eq!(fixed, line, "rewritten: {}", line);
+        assert!(
+            !typos.iter().any(|t| t.contains("Wrong domain separator")),
+            "claimed a domain separator in {}: {:?}",
+            line,
+            typos
+        );
+    }
+
+    // A real list is still repaired, including one that continues with `|`.
+    for (line, want) in [
+        ("||ads.example^$domain=a.com,b.com", "||ads.example^$domain=a.com|b.com"),
+        ("||zz.example^$domain=a.com|b.com,c.com", "||zz.example^$domain=a.com|b.com|c.com"),
+        ("@@||a.com^$domain=x.com,y.com", "@@||a.com^$domain=x.com|y.com"),
+    ] {
+        assert_eq!(crate::fop_typos::fix_all_typos(line).0, want, "from {}", line);
+    }
+}
+
+/// A slash-delimited pattern is a regex, where `#`, `,` and `..` are syntax.
+/// uAssets carries the first rule below, and the single-`#` fix rewrote its
+/// `#[A-Z]` to `##[A-Z]`, corrupting it -- the cosmetic checks had no regex
+/// guard, though `fix_double_separator` already carried one.
+#[test]
+fn test_cosmetic_fixes_leave_regex_rules_alone() {
+    for line in [
+        "/^https:\\/\\/[a-z0-9]{3,}\\.[a-z]{8,10}\\.ru\\/[a-zA-Z0-9]{6,8}\\/#[A-Z][a-z]{5,}@[a-z]+\\.com$/$doc,match-case,to=ru",
+        // The other cosmetic shapes a regex can hold.
+        "/ads\\/#\\.banner/$script",
+        "/a\\.\\.b/$image",
+        "/x,,y/$script",
+        "@@/\\/#\\[ad\\]/$doc",
+    ] {
+        let (fixed, typos) = crate::fop_typos::fix_all_typos(line);
+        assert_eq!(fixed, line, "rewritten: {}", line);
+        assert!(typos.is_empty(), "claimed {:?} in {}", typos, line);
+    }
+
+    // A regex rule's options are still checked -- only the pattern is exempt.
+    assert_eq!(
+        crate::fop_typos::fix_all_typos("/ads\\/x/$domain=a.com,b.com").0,
+        "/ads\\/x/$domain=a.com|b.com"
+    );
+
+    // And a genuine cosmetic rule missing its second `#` is still repaired,
+    // including one whose domain is itself a regex -- that form closes its
+    // pattern and carries a separator, so it is not a network regex rule.
+    assert_eq!(
+        crate::fop_typos::fix_all_typos("example.com#.sidebar-ad").0,
+        "example.com##.sidebar-ad"
+    );
+    assert_eq!(
+        crate::fop_typos::fix_all_typos("/example\\.(com|org)/##..ad").0,
+        "/example\\.(com|org)/##.ad"
+    );
+
+    // Deliberately conceded: a cosmetic rule with a regex domain whose
+    // selector holds `/$` reads as a regex rule, so its typos are not looked
+    // for. The trade runs the safe way -- a missed typo rather than a
+    // corrupted pattern -- and the alternative, deciding by the separator,
+    // would hand a regex pattern containing `/##` to the cosmetic fixes.
+    let conceded = "/a\\.com/##[href=\"/x/$y\"]..bad";
+    assert_eq!(crate::fop_typos::fix_all_typos(conceded).0, conceded);
+}

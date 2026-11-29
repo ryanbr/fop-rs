@@ -221,6 +221,19 @@ fn fix_leading_comma(line: &str) -> Option<Typo> {
 /// `$replace=`, `$header=`, `$uritransform=` -- where `^^` can be deliberate,
 /// and in a regex pattern `^` is an anchor, not a separator, so both are left
 /// alone.
+/// Whether the rule's pattern is a regex, written slash-delimited.
+///
+/// Inside one, `#`, `,` and `..` are regex syntax, not typos. uAssets carries
+/// `/^https:\/\/[a-z0-9]{3,}\.[a-z]{8,10}\.ru\/[a-zA-Z0-9]{6,8}\/#[A-Z][a-z]{5,}@[a-z]+\.com$/$doc,match-case,to=ru`,
+/// where `#[A-Z]` is a literal `#` followed by a character class -- and the
+/// single-`#` fix read that as a cosmetic rule missing its second `#` and
+/// rewrote it to `##`, corrupting a live rule. The options are still checked:
+/// only the pattern is off limits.
+fn is_regex_rule(line: &str) -> bool {
+    let body = line.strip_prefix("@@").unwrap_or(line);
+    body.starts_with('/') && (body.ends_with('/') || body.contains("/$"))
+}
+
 fn fix_double_separator(line: &str) -> Option<Typo> {
     // First, because it rejects every line but a handful and the rest of this
     // is wasted on them: the pattern is a slice of the line, so no `^^` in the
@@ -242,7 +255,7 @@ fn fix_double_separator(line: &str) -> Option<Typo> {
     // would cut the pattern in half and leave what looks like a typo behind.
     // Slash-delimited is what makes a pattern a regex, so a path like
     // `/ads/banner^^` is still a pattern and still gets fixed.
-    if body.starts_with('/') && (body.ends_with('/') || body.contains("/$")) {
+    if is_regex_rule(line) {
         return None;
     }
     let pattern_len = prefix + body.find('$').unwrap_or(body.len());
@@ -279,6 +292,32 @@ fn fix_double_separator(line: &str) -> Option<Typo> {
     })
 }
 
+/// Wrong domain separator, in the options where a `domain=` list lives.
+///
+/// The `|` alternative in the pattern is there to continue a list --
+/// `domain=a.com|b.com,c.com` -- but `||` also opens a network rule's host
+/// anchor, and the pattern was never excluded. So
+/// `@@||cloudssh.us,kissmanga.in^$generichide`, which AdGuard's own list
+/// carries and which matches nothing because a hostname cannot hold a comma,
+/// was "repaired" to `@@||cloudssh.us|kissmanga.in^$generichide` -- just as
+/// dead, since a `|` inside a pattern is not a separator either. A comma in a
+/// query string would have gone the same way. Splitting the line where
+/// `fix_double_separator` does keeps the rewrite in the options.
+fn fix_wrong_domain_separator(line: &str) -> Option<Typo> {
+    let prefix = if line.starts_with("@@") { 2 } else { 0 };
+    let options_at = prefix + line[prefix..].find('$')?;
+    let typo = try_fix(
+        &line[options_at..],
+        &WRONG_DOMAIN_SEPARATOR,
+        "$1$2|$3",
+        "Wrong domain separator (, -> |)",
+    )?;
+    Some(Typo {
+        fixed: format!("{}{}", &line[..options_at], typo.fixed),
+        description: typo.description,
+    })
+}
+
 pub fn detect_typo(line: &str) -> Option<Typo> {
     // Skip comments, empty lines, special directives, short lines
     if line.len() < 4 || line.starts_with('!') || line.starts_with('[') || line.starts_with('%') {
@@ -296,6 +335,7 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
     if line.starts_with("||")
         || line.starts_with('|')
         || line.starts_with("@@")
+        || is_regex_rule(line)
         || line.contains("$domain=")
         || line.contains(",domain=")
     {
@@ -309,7 +349,7 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
         if let Some(typo) = try_fix(line, &MISSING_DOLLAR, "$1$$domain=$3", "Missing $ before domain=") {
             return Some(typo);
         }
-        if let Some(typo) = try_fix(line, &WRONG_DOMAIN_SEPARATOR, "$1$2|$3", "Wrong domain separator (, -> |)") {
+        if let Some(typo) = fix_wrong_domain_separator(line) {
             return Some(typo);
         }
         if let Some(typo) = fix_double_separator(line) {
