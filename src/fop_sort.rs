@@ -3289,6 +3289,40 @@ fn sort_pass(
     Ok(true)
 }
 
+/// What to say about a file the sort never settled.
+///
+/// Two results in a loop is the common shape and reads differently from a sort
+/// still on the move: an even-length cycle lands on the same result every run,
+/// so the file on disk is stable and only its order is arbitrary. Saying "the
+/// next run will change it again" there is simply wrong -- Eyeo's exception
+/// snapshot alternates, and five runs produced identical bytes.
+///
+/// The cause, for anyone who meets it: the pre-merge sort keys on the line
+/// with its domain list stripped, so every rule sharing a selector ties, and a
+/// stable sort leaves those in the order they arrived. `combine_filters` then
+/// merges adjacent lines only, so which rules merge depends on that order --
+/// and without `sort-by-domain` no later sort imposes a total order, so the
+/// dependence carries into the next pass. `sort-by-domain = true` sorts the
+/// merged lines by whole line, which settles it.
+pub(crate) fn unsettled_warning(filename: &std::path::Path, passes: usize, alternates: bool) -> String {
+    if alternates {
+        format!(
+            "{} alternates between two sorting results after {} passes: every run writes the \
+             same bytes, but their order is arbitrary rather than settled. `sort-by-domain = \
+             true` orders the merged lines outright and stops the alternation.",
+            filename.display(),
+            passes
+        )
+    } else {
+        format!(
+            "{} was still changing after {} sorting passes: what is written is not settled and \
+             another run may change it again.",
+            filename.display(),
+            passes
+        )
+    }
+}
+
 pub fn fop_sort(filename: &Path, config: &SortConfig) -> io::Result<Option<String>> {
     let temp_file = filename.with_extension("temp");
 
@@ -3335,7 +3369,17 @@ pub fn fop_sort(filename: &Path, config: &SortConfig) -> io::Result<Option<Strin
     // guard: nothing measured needed more than three, and nothing oscillated,
     // but a cycle must not spin here.
     const MAX_PASSES: usize = 4;
+    // Even, and the warning depends on it. A two-result cycle visits the input
+    // again on every second pass, so stopping after an even number writes the
+    // bytes the file already held -- which is what lets `unsettled_warning`
+    // say every run writes the same thing. An odd cap would write the other
+    // result and flip the file on each run, making that sentence false.
+    const _: () = assert!(MAX_PASSES.is_multiple_of(2), "an odd pass cap makes the alternation warning untrue");
     let mut pass_input: Cow<'_, [u8]> = Cow::Borrowed(content.as_ref());
+    // What the pass before last produced, so a two-result cycle can be told
+    // from a sort that is still moving. Only ever filled for a file that takes
+    // more than one pass, which is nearly none of them.
+    let mut before_last: Option<Vec<u8>> = None;
     let mut passes = 0usize;
     let new_content = loop {
         if !sort_pass(pass_input.as_ref(), localhost, config, &temp_file, filename)? {
@@ -3355,19 +3399,15 @@ pub fn fop_sort(filename: &Path, config: &SortConfig) -> io::Result<Option<Strin
         }
         if passes >= MAX_PASSES {
             // Nothing measured needed more than three passes, so reaching the
-            // cap means the sort is cycling between two or more results. The
-            // file is written either way -- stopping would leave the sort
-            // half-done -- but what goes out is not settled, and the next run
-            // will change it again, so it cannot pass in silence.
-            crate::write_warning(&format!(
-                "{} was still changing after {} sorting passes: what is written is not settled \
-                 and another run will change it again.",
-                filename.display(),
-                passes
-            ));
+            // cap means the sort is cycling. The file is written either way --
+            // stopping would leave the sort half-done -- but it cannot pass in
+            // silence.
+            let alternates = before_last.as_deref() == Some(produced.as_slice());
+            crate::write_warning(&unsettled_warning(filename, passes, alternates));
             break produced;
         }
-        pass_input = Cow::Owned(produced);
+        let previous = std::mem::replace(&mut pass_input, Cow::Owned(produced));
+        before_last = Some(previous.into_owned());
     };
 
 

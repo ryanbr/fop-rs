@@ -7513,3 +7513,69 @@ fn test_cosmetic_fixes_leave_regex_rules_alone() {
     let conceded = "/a\\.com/##[href=\"/x/$y\"]..bad";
     assert_eq!(crate::fop_typos::fix_all_typos(conceded).0, conceded);
 }
+
+/// The message has to tell a two-result cycle from a sort still on the move.
+/// Saying "the next run will change it again" was wrong for the first: an
+/// even-length cycle lands on the same result every run, so the bytes on disk
+/// are stable and only their order is arbitrary.
+#[test]
+fn test_the_unsettled_warning_names_a_two_result_cycle() {
+    let p = std::path::Path::new("/l/exceptionrules.txt");
+    let cycle = crate::fop_sort::unsettled_warning(p, 4, true);
+    let moving = crate::fop_sort::unsettled_warning(p, 4, false);
+
+    assert!(cycle.contains("alternates between two sorting results"), "{}", cycle);
+    assert!(cycle.contains("same bytes"), "{}", cycle);
+    assert!(cycle.contains("sort-by-domain"), "{}", cycle);
+    assert!(!cycle.contains("may change it again"), "{}", cycle);
+
+    assert!(moving.contains("still changing"), "{}", moving);
+    assert!(moving.contains("may change it again"), "{}", moving);
+    assert!(!moving.contains("alternates"), "{}", moving);
+}
+
+/// And the detection has to fire on the list that does it. Eyeo's exception
+/// snapshot alternates because several `#@#` rules share a selector and carry
+/// domain lists of half a megabyte: the pre-merge sort keys on the selector
+/// alone, so they tie, and `combine_filters` merges whichever ones adjacency
+/// put together.
+///
+/// Ignored by default: the fixture is the only input known to cycle, and it
+/// cannot be shrunk -- keeping just the eleven selectors involved leaves 342
+/// lines that merge to ten and settle, because the cycle needs the rest of the
+/// file interleaved to stop the merge absorbing everything. Sorting it twice
+/// at four passes each costs 83s in a debug build, against 8s for the whole
+/// suite. Run it with `cargo test -- --ignored`.
+#[test]
+#[ignore = "83s: sorts a 16k-line fixture with half-megabyte lines, four passes, twice"]
+fn test_the_cycling_fixture_is_reported_as_alternating() {
+    let src = std::path::Path::new("test-lists/Eyeo/exceptionrules-snapshot.txt");
+    assert!(src.exists(), "fixture missing: {}", src.display());
+
+    let dir = std::env::temp_dir().join(format!("fop-test-cycle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("l.txt");
+    std::fs::copy(src, &file).unwrap();
+
+    let chars = vec!["!".to_string()];
+    let config = test_sort_config(&chars);
+
+    let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::WARNING_BUFFER.lock().unwrap().clear();
+    crate::WARNING_TO_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Settle whatever the first run tidies, then the next run is pure cycle.
+    crate::fop_sort::fop_sort(&file, &config).unwrap();
+    crate::WARNING_BUFFER.lock().unwrap().clear();
+    crate::fop_sort::fop_sort(&file, &config).unwrap();
+    let msgs = crate::WARNING_BUFFER.lock().unwrap().clone();
+    crate::WARNING_TO_FILE.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        msgs.iter().any(|m| m.contains("alternates between two sorting results")),
+        "expected the alternating message, got {:?}",
+        msgs
+    );
+}
+

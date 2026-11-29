@@ -4,6 +4,24 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- The unsettled-sort warning tells a two-result cycle from a sort still on the
+  move. It claimed "another run will change it again", which is wrong for the
+  shape that actually occurs: Eyeo's exception snapshot alternates between two
+  orders, so four passes land back on the same one and five consecutive runs
+  wrote identical bytes. It now says the order is arbitrary rather than
+  unsettled, and names `sort-by-domain = true`, which stops it.
+  
+  The cause, found by dumping each pass: the pre-merge sort keys on the line
+  with its domain list stripped, so every rule sharing a selector ties, and a
+  stable sort leaves them in arrival order. `combine_filters` merges adjacent
+  lines only, so which rules merge depends on that order -- and without
+  `sort-by-domain` no later sort imposes a total order, so the dependence
+  carries into the next pass. Two `#@#` rules with domain lists of 584KB and
+  52KB drift eight and ten lines each pass, byte-identical, which is what
+  proves the order is not a function of the content. The sort itself is
+  unchanged: fixing that means tie-breaking the pre-merge sort on the whole
+  line, which would re-order every tie group in every list FOP touches.
+
 - The cosmetic typo fixes skip a slash-delimited regex rule. Inside one, `#`,
   `,` and `..` are regex syntax: uAssets carries a `$doc` rule whose pattern
   ends `\/#[A-Z][a-z]{5,}@[a-z]+\.com$/`, and the single-`#` fix read the
