@@ -7381,3 +7381,51 @@ fn test_the_retry_budget_stops_the_fetch_waits() {
 
     crate::fop_git::set_retry_limits(Some(5), Some(3));
 }
+
+/// A comma run only means a doubled separator in front of the cosmetic
+/// separator. Behind it, it is data: these seven shapes are real uAssets
+/// rules, and the fixer rewrote every one of them -- `+js(aeld,, adb)` became
+/// `+js(aeld, adb)`, which moves `adb` from the handler pattern to the event
+/// type, compiled anchored, so nothing matches it and the rule goes quiet.
+#[test]
+fn test_double_comma_fix_leaves_scriptlet_arguments_alone() {
+    for line in [
+        // An empty positional argument.
+        "drrtyr.mx##+js(aeld,, adb)",
+        "kleinanzeigen.de##+js(trusted-click-element, #gdpr-banner-cmp-button,, 1000)",
+        "example.net#%#//scriptlet(\"set-constant\", \"x\",, \"1\")",
+        // A comma that belongs to a value, escaped, beside a separator.
+        "gardengirls.de##+js(trusted-set-cookie, Cookie, accept_cookies\\,\\,, , , reload, 1)",
+        "empire-anime.*##+js(rpnt, script, /data: \\[.*\\]\\,/, data: []\\,, condition, ads_num)",
+        "outlook.live.com##+js(trusted-rpfr, /\"f\":\\[/, \"f\":[\"a\"\\,\"b\"\\,, /\\/owa\\//)",
+        // A comma run inside a quoted argument value.
+        "forum.ixbt.com##+js(trusted-set-cookie-reload, s, '180,,4,,a')",
+    ] {
+        let (fixed, typos) = crate::fop_typos::fix_all_typos(line);
+        assert_eq!(fixed, line, "rewritten: {}", line);
+        assert!(
+            !typos.iter().any(|t| t.contains("Double comma")),
+            "reported a double comma in {}: {:?}",
+            line,
+            typos
+        );
+    }
+
+    // The domain list in front of the separator is still repaired, in every
+    // cosmetic variant, and a run of three collapses to one as before.
+    for (line, want) in [
+        ("a.com,,b.com##.ad", "a.com,b.com##.ad"),
+        ("c.com,,,d.com##.promo", "c.com,d.com##.promo"),
+        ("e.com,,f.com#@#.ad", "e.com,f.com#@#.ad"),
+        ("g.com,,h.com#%#//scriptlet(\"abort-on-property-read\", \"x\")",
+         "g.com,h.com#%#//scriptlet(\"abort-on-property-read\", \"x\")"),
+        ("i.com,,j.com##+js(aeld,, adb)", "i.com,j.com##+js(aeld,, adb)"),
+    ] {
+        let (fixed, _) = crate::fop_typos::fix_all_typos(line);
+        assert_eq!(fixed, want, "from {}", line);
+    }
+
+    // An escaped comma in a domain list is not a separator either.
+    let escaped = "k.com\\,,l.com##.ad";
+    assert_eq!(crate::fop_typos::fix_all_typos(escaped).0, escaped);
+}

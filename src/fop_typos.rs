@@ -28,27 +28,86 @@ static DOUBLE_DOT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(##)\.\.([a-z
 /// Two or more separators in a row in a network pattern (`||example.com^^`)
 static DOUBLE_SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\^\^+").unwrap());
 
-/// Double comma in domain list (domain,,domain)
-static DOUBLE_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r",,+").unwrap());
-
 /// Trailing comma before ## (domain,##.ad)
 static TRAILING_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r",+(#[@?$%]?#)").unwrap());
+
+/// Where the cosmetic separator starts: `#` followed by another marker, in any
+/// variant (`##`, `#@#`, `#?#`, `#$#`, `#@$#`, `#%#`, `#@%#`, `#+js`).
+///
+/// Everything in front of it is the domain list, where a comma separates
+/// entries. Everything after is a selector, a scriptlet's arguments or a CSS
+/// declaration, where a comma is part of the payload.
+fn cosmetic_separator_pos(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    for i in 0..bytes.len().saturating_sub(1) {
+        if bytes[i] == b'#'
+            && matches!(bytes[i + 1], b'#' | b'+' | b'@' | b'?' | b'$' | b'%')
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Collapse runs of separating commas, leaving escaped ones alone.
+///
+/// `\,` is a literal comma inside a value, not a separator, so a run that
+/// includes one is not a doubled separator: `accept_cookies\,\,` is one
+/// cookie value and `data: []\,` ends an argument with a comma in it.
+fn collapse_comma_runs(seg: &str) -> Option<String> {
+    let mut out = String::with_capacity(seg.len());
+    let mut changed = false;
+    let mut escaped = false;
+    let mut after_comma = false;
+    for ch in seg.chars() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            after_comma = false;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                out.push(ch);
+                escaped = true;
+                after_comma = false;
+            }
+            ',' if after_comma => changed = true,
+            ',' => {
+                out.push(ch);
+                after_comma = true;
+            }
+            _ => {
+                out.push(ch);
+                after_comma = false;
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Double comma between domain-list entries (`domain,,domain`).
+///
+/// Only in front of the cosmetic separator. After it, a comma run is data, and
+/// collapsing it changes what the rule does rather than tidying it:
+/// `##+js(aeld,, adb)` passes an empty first argument, so `aeld` matches any
+/// event type and tests the handler against `adb`; as `##+js(aeld, adb)` the
+/// type is compiled anchored and only an event literally named `adb` matches,
+/// which nothing fires. The same holds for a positional gap elsewhere in a
+/// scriptlet's arguments, and for AdGuard's `#%#//scriptlet(...)` form.
+fn fix_double_comma(line: &str) -> Option<Typo> {
+    let sep_pos = cosmetic_separator_pos(line)?;
+    let fixed_domains = collapse_comma_runs(&line[..sep_pos])?;
+    Some(Typo {
+        fixed: format!("{}{}", fixed_domains, &line[sep_pos..]),
+        description: Cow::Borrowed("Double comma (,, -> ,)"),
+    })
+}
 
 /// Detect space after comma in cosmetic domain list (before ## separator only).
 /// Uses string splitting rather than regex to avoid matching inside selectors.
 fn detect_space_after_comma(line: &str) -> Option<Typo> {
-    // Find the ## separator (any variant: ##, #@#, #?#, #$#, #@$#, #%#, #@%#, #+js)
-    // Look for first occurrence of # followed by another # or +
-    let bytes = line.as_bytes();
-    let mut sep_pos = None;
-    for i in 0..bytes.len().saturating_sub(1) {
-        if bytes[i] == b'#' && (bytes[i + 1] == b'#' || bytes[i + 1] == b'+' || bytes[i + 1] == b'@' || bytes[i + 1] == b'?' || bytes[i + 1] == b'$' || bytes[i + 1] == b'%') {
-            sep_pos = Some(i);
-            break;
-        }
-    }
-
-    let sep_pos = sep_pos?;
+    let sep_pos = cosmetic_separator_pos(line)?;
     let domain_part = &line[..sep_pos];
 
     // Check if domain part has ", " (comma followed by space)
@@ -298,7 +357,7 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
 
     // Chain remaining checks
     try_fix(line, &DOUBLE_DOT, "${1}.${2}", "Double dot (.. -> .)")
-        .or_else(|| try_fix(line, &DOUBLE_COMMA, ",", "Double comma (,, -> ,)"))
+        .or_else(|| fix_double_comma(line))
         .or_else(|| try_fix(line, &TRAILING_COMMA, "${1}", "Trailing comma before ##"))
         .or_else(|| fix_leading_comma(line))
         .or_else(|| detect_space_after_comma(line))

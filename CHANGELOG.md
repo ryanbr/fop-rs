@@ -4,6 +4,19 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- The double-comma fix no longer rewrites scriptlet arguments. It ran over the
+  whole rule although its own note said "in domain list", so a comma run after
+  the cosmetic separator -- where a comma is data, not a separator -- was
+  collapsed: `##+js(aeld,, adb)` became `##+js(aeld, adb)`, which moves `adb`
+  from the handler pattern to the event type. uBO compiles the type anchored,
+  so only an event literally named `adb` would match and the rule goes quiet.
+  All seven such rules in this repo's own fixtures were being rewritten, among
+  them a positional gap in `trusted-click-element` and comma runs inside
+  `trusted-set-cookie` values. Escaped commas are left alone too: `\,` is a
+  literal inside a value, so a run containing one was never a doubled
+  separator. A genuine `domain,,domain` list is still repaired, in every
+  cosmetic variant.
+
 - The typo scan says nothing when it finds nothing. With `fix-typos = true` in
   `.fopconfig` the scan runs on every publish and the lists are clean nearly
   every time, so "No typos found" was a line per run -- around 250 a day in
