@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::fop_datestamp::{update_timestamp_line, update_version_line};
 
@@ -3289,6 +3289,21 @@ fn sort_pass(
     Ok(true)
 }
 
+/// Where a sort writes before it replaces the file.
+///
+/// Appended, not substituted: `with_extension` maps every file sharing a stem
+/// onto one path, so `a.txt` and `a.list` both became `a.temp`. With more than
+/// one extension in `file-extensions` the two are sorted in parallel and race
+/// on it -- measured at 20k lines each, one of them was left unsorted in all
+/// six runs and content crossed between the two files in one of them. The
+/// `temp` extension survives appending, so the walker still skips what this
+/// leaves behind.
+pub(crate) fn temp_path_for(filename: &Path) -> PathBuf {
+    let mut name = filename.as_os_str().to_os_string();
+    name.push(".temp");
+    PathBuf::from(name)
+}
+
 /// What to say about a file the sort never settled.
 ///
 /// Two results in a loop is the common shape and reads differently from a sort
@@ -3324,7 +3339,7 @@ pub(crate) fn unsettled_warning(filename: &std::path::Path, passes: usize, alter
 }
 
 pub fn fop_sort(filename: &Path, config: &SortConfig) -> io::Result<Option<String>> {
-    let temp_file = filename.with_extension("temp");
+    let temp_file = temp_path_for(filename);
 
     // Skip empty or tiny files
     let metadata = fs::metadata(filename)?;

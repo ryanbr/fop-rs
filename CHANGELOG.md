@@ -4,6 +4,15 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- Two lists sharing a stem no longer race on the file the sort writes through.
+  It was `filename.with_extension("temp")`, so `a.txt` and `a.list` both became
+  `a.temp` -- and with more than one extension in `file-extensions` the two are
+  sorted in parallel, on that one path. Measured at 20k lines each: one of the
+  pair was left unsorted in all six runs, and in one run content crossed
+  between the two files. Appending instead gives `a.txt.temp`, unique per file,
+  and keeps the `temp` extension the walker skips. The default is a single
+  extension, so a list set like easylist was never exposed.
+
 - The unsettled-sort warning tells a two-result cycle from a sort still on the
   move. It claimed "another run will change it again", which is wrong for the
   shape that actually occurs: Eyeo's exception snapshot alternates between two

@@ -3780,7 +3780,13 @@ fn test_rule_checks_judge_repaired_domain_lists() {
 fn test_tidy_rule_is_silent() {
     // The sort warns when it writes the line; the checks' pass over the same
     // line must not, or every warning appears twice.
+    //
+    // Serialised, because the buffer and the flag are shared: another test
+    // clearing the buffer between the two reads below would make `warned`
+    // false and fail this one for no reason. The flag goes back afterwards so
+    // other tests' warnings still reach stderr.
     use std::sync::atomic::Ordering;
+    let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::WARNING_TO_FILE.store(true, Ordering::Relaxed);
     let chars = vec!["!".to_string()];
     let config = test_sort_config(&chars);
@@ -3792,6 +3798,7 @@ fn test_tidy_rule_is_silent() {
     // above is not passing merely because nothing warns.
     let _ = crate::fop_sort::element_tidy(&format!("a.b,{}", marker), "##", ".ad", true);
     let warned = crate::WARNING_BUFFER.lock().unwrap().iter().any(|w| w.contains(marker));
+    crate::WARNING_TO_FILE.store(false, Ordering::Relaxed);
     assert!(!leaked, "tidy_rule printed a warning the sort will print again");
     assert!(warned, "element_tidy no longer warns, so this test proves nothing");
 }
@@ -7579,3 +7586,27 @@ fn test_the_cycling_fixture_is_reported_as_alternating() {
     );
 }
 
+/// Two files sharing a stem must not share the path the sort writes through.
+/// `with_extension` mapped `a.txt` and `a.list` both onto `a.temp`, and with
+/// both extensions in `file-extensions` they sort in parallel and race on it:
+/// at 20k lines each, one file was left unsorted in all six runs and content
+/// crossed between the two in one of them.
+#[test]
+fn test_the_sort_temp_path_is_per_file_not_per_stem() {
+    use crate::fop_sort::temp_path_for;
+    use std::path::Path;
+
+    let txt = temp_path_for(Path::new("/l/a.txt"));
+    let list = temp_path_for(Path::new("/l/a.list"));
+    assert_ne!(txt, list, "same stem shared a temp path: {:?}", txt);
+    assert_eq!(txt, Path::new("/l/a.txt.temp"));
+    assert_eq!(list, Path::new("/l/a.list.temp"));
+
+    // The walker skips leftovers by extension, so appending must keep it.
+    for p in [&txt, &list] {
+        assert_eq!(p.extension().and_then(|e| e.to_str()), Some("temp"), "{:?}", p);
+    }
+
+    // A file with no extension of its own still gets one.
+    assert_eq!(temp_path_for(Path::new("/l/hosts")), Path::new("/l/hosts.temp"));
+}
