@@ -96,6 +96,19 @@ fn collapse_comma_runs(seg: &str) -> Option<String> {
 /// which nothing fires. The same holds for a positional gap elsewhere in a
 /// scriptlet's arguments, and for AdGuard's `#%#//scriptlet(...)` form.
 fn fix_double_comma(line: &str) -> Option<Typo> {
+    // Rejected before anything is scanned or allocated. A run of separating
+    // commas holds `,,` literally whatever else is around it, so a line
+    // without that substring cannot carry this typo.
+    //
+    // Not an optimisation on any evidence: the regex this replaced rejected
+    // on its own literal prefilter without allocating, and that looked like a
+    // cost worth keeping off a per-line path -- but it measures as nothing.
+    // Over 300k cosmetic lines the check is worth 1126ms against 1129ms, five
+    // paired rounds of nine, and over easylist it does not show at all. It
+    // stays because it is less work for free, not because it is faster.
+    if !line.contains(",,") {
+        return None;
+    }
     let sep_pos = cosmetic_separator_pos(line)?;
     let fixed_domains = collapse_comma_runs(&line[..sep_pos])?;
     Some(Typo {
