@@ -102,10 +102,10 @@ To run `fop` from anywhere:
 
 1. Copy `fop.exe` to a folder (e.g., `C:\Tools`)
 2. Add to PATH:
-   - Press `Win + X` ? System ? Advanced system settings
+   - Press `Win + X` -> System -> Advanced system settings
    - Click "Environment Variables"
-   - Under "User variables", select "Path" ? Edit
-   - Click "New" ? Add `C:\Tools`
+   - Under "User variables", select "Path" -> Edit
+   - Click "New" -> Add `C:\Tools`
    - Click OK
 
 Now you can run:

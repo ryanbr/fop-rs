@@ -1,10 +1,10 @@
 //! Typo detection and correction for cosmetic filter rules
 //!
 //! Common typos:
-//! - ###.class ? ##.class
-//! - ##..class ? ##.class
-//! - domain#.class ? domain##.class
-//! - domain,,domain##.ad ? domain,domain##.ad
+//! - ###.class -> ##.class
+//! - ##..class -> ##.class
+//! - domain#.class -> domain##.class
+//! - domain,,domain##.ad -> domain,domain##.ad
 
 use regex::Regex;
 use std::borrow::Cow;
@@ -277,7 +277,7 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
         return Some(typo);
     }
 
-    // Check for extra # (### ? ##)
+    // Check for extra # (### -> ##)
     if let Some(caps) = EXTRA_HASH.captures(line) {
         let hashes = &caps[2];
         if hashes.len() > 2 {
@@ -289,7 +289,7 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
         }
     }
 
-    // Check for single # that should be ## (domain#.ad ? domain##.ad)
+    // Check for single # that should be ## (domain#.ad -> domain##.ad)
     if !line.contains("##") {
         if let Some(typo) = try_fix(line, &SINGLE_HASH, "${1}##${2}", "Single # (# -> ##)") {
             return Some(typo);

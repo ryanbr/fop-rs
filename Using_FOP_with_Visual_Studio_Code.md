@@ -62,8 +62,8 @@ Copy `.vscode/tasks.json` from the [.vscode](/.vscode/) folder, or create your o
 | FOP: Fix Typos and Commit | Fix typos + git commit prompt |
 
 **Run tasks:**
-- **Windows/Linux:** `Ctrl+Shift+P` ? "Tasks: Run Task" ? Select FOP task
-- **macOS:** `Cmd+Shift+P` ? "Tasks: Run Task" ? Select FOP task
+- **Windows/Linux:** `Ctrl+Shift+P` -> "Tasks: Run Task" -> Select FOP task
+- **macOS:** `Cmd+Shift+P` -> "Tasks: Run Task" -> Select FOP task
 
 Or use `Ctrl+Shift+B` / `Cmd+Shift+B` for the default task (FOP: Sort All).
 
@@ -192,5 +192,5 @@ Add to your PATH or use full path in tasks.json:
 ### Task not showing
 
 Reload VS Code window:
-- **Windows/Linux:** `Ctrl+Shift+P` ? "Developer: Reload Window"
-- **macOS:** `Cmd+Shift+P` ? "Developer: Reload Window"
+- **Windows/Linux:** `Ctrl+Shift+P` -> "Developer: Reload Window"
+- **macOS:** `Cmd+Shift+P` -> "Developer: Reload Window"

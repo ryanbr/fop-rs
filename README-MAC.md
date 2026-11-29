@@ -166,14 +166,14 @@ Create `FOP.sublime-build` in `~/Library/Application Support/Sublime Text/Packag
 ### Syntax Highlighting
 
 Install via Package Control:
-1. `Cmd+Shift+P` ? "Install Package"
+1. `Cmd+Shift+P` -> "Install Package"
 2. Search "Adblock" or "AdGuard"
 
 ## BBEdit Integration
 
 ### Shell Worksheet
 
-Create a new Shell Worksheet (`File ? New ? Shell Worksheet`) with these commands:
+Create a new Shell Worksheet (`File -> New -> Shell Worksheet`) with these commands:
 
 ```bash
 # Sort all files in current project
@@ -202,7 +202,7 @@ Make executable:
 chmod +x ~/Library/Application\ Support/BBEdit/Text\ Filters/FOP\ Sort.sh
 ```
 
-Access via `Text ? Apply Text Filter ? FOP Sort`.
+Access via `Text -> Apply Text Filter -> FOP Sort`.
 
 
 ## Configuration File
