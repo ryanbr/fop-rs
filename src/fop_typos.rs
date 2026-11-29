@@ -241,16 +241,16 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
         || line.contains(",domain=")
     {
         // Check for $ typos (literal match) then regex-based checks
-        if let Some(typo) = try_fix_literal(line, "$$$domain=", "$domain=", "Triple $ ($$$ ? $)") {
+        if let Some(typo) = try_fix_literal(line, "$$$domain=", "$domain=", "Triple $ ($$$ -> $)") {
             return Some(typo);
         }
-        if let Some(typo) = try_fix_literal(line, "$$domain=", "$domain=", "Double $ ($$ ? $)") {
+        if let Some(typo) = try_fix_literal(line, "$$domain=", "$domain=", "Double $ ($$ -> $)") {
             return Some(typo);
         }
         if let Some(typo) = try_fix(line, &MISSING_DOLLAR, "$1$$domain=$3", "Missing $ before domain=") {
             return Some(typo);
         }
-        if let Some(typo) = try_fix(line, &WRONG_DOMAIN_SEPARATOR, "$1$2|$3", "Wrong domain separator (, ? |)") {
+        if let Some(typo) = try_fix(line, &WRONG_DOMAIN_SEPARATOR, "$1$2|$3", "Wrong domain separator (, -> |)") {
             return Some(typo);
         }
         if let Some(typo) = fix_double_separator(line) {
@@ -272,7 +272,7 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
         line,
         &WRONG_COSMETIC_SEPARATOR,
         "$1,$2$3",
-        "Wrong cosmetic separator (| ? ,)",
+        "Wrong cosmetic separator (| -> ,)",
     ) {
         return Some(typo);
     }
@@ -284,21 +284,21 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
             let fixed = format!("{}##{}", &caps[1], &caps[3]);
             return Some(Typo {
                 fixed,
-                description: Cow::Owned(format!("Extra # ({} ? ##)", hashes)),
+                description: Cow::Owned(format!("Extra # ({} -> ##)", hashes)),
             });
         }
     }
 
     // Check for single # that should be ## (domain#.ad ? domain##.ad)
     if !line.contains("##") {
-        if let Some(typo) = try_fix(line, &SINGLE_HASH, "${1}##${2}", "Single # (# ? ##)") {
+        if let Some(typo) = try_fix(line, &SINGLE_HASH, "${1}##${2}", "Single # (# -> ##)") {
             return Some(typo);
         }
     }
 
     // Chain remaining checks
-    try_fix(line, &DOUBLE_DOT, "${1}.${2}", "Double dot (.. ? .)")
-        .or_else(|| try_fix(line, &DOUBLE_COMMA, ",", "Double comma (,, ? ,)"))
+    try_fix(line, &DOUBLE_DOT, "${1}.${2}", "Double dot (.. -> .)")
+        .or_else(|| try_fix(line, &DOUBLE_COMMA, ",", "Double comma (,, -> ,)"))
         .or_else(|| try_fix(line, &TRAILING_COMMA, "${1}", "Trailing comma before ##"))
         .or_else(|| fix_leading_comma(line))
         .or_else(|| detect_space_after_comma(line))
@@ -354,13 +354,13 @@ pub fn report_addition_typos(typos: &[(&Addition, Typo)], no_color: bool) {
     for (add, typo) in typos {
         if no_color {
             println!(
-                "  {}:{}: {} ? {}",
+                "  {}:{}: {} -> {}",
                 add.file, add.line_num, add.content, typo.fixed
             );
         } else {
             use owo_colors::OwoColorize;
             println!(
-                "  {}:{}: {} ? {}",
+                "  {}:{}: {} -> {}",
                 add.file.cyan(),
                 add.line_num,
                 add.content.red(),

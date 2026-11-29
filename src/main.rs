@@ -3606,7 +3606,7 @@ fn main() {
                             if !args.quiet {
                                 let _ = writeln!(
                                     std::io::stdout().lock(),
-                                    "{}:{}: {} ? {} ({})",
+                                    "{}:{}: {} -> {} ({})",
                                     path.display(),
                                     line_num + 1,
                                     line,

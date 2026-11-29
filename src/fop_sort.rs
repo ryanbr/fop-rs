@@ -3169,7 +3169,7 @@ fn sort_pass(
                     changes.typos_fixed.push((tidied.clone(), fixed.clone(), fixes.join(", ")));
                 });
                     write_warning(&format!(
-                        "Fixed typo: {} ? {} ({})",
+                        "Fixed typo: {} -> {} ({})",
                         tidied,
                         fixed,
                         fixes.join(", ")
@@ -3259,7 +3259,7 @@ fn sort_pass(
                         changes.typos_fixed.push((tidied.clone(), fixed.clone(), fixes.join(", ")));
                     });
                 write_warning(&format!(
-                    "Fixed typo: {} ? {} ({})",
+                    "Fixed typo: {} -> {} ({})",
                     tidied, fixed, fixes.join(", ")
                 ));
                 tidied = fixed;
