@@ -3633,14 +3633,14 @@ fn main() {
             });
         }
 
-        if !args.quiet {
-            let total = total_typos.load(Ordering::Relaxed);
+        // Said only when there was something to say. With `fix-typos = true`
+        // in .fopconfig this scan runs on every publish, and the lists are
+        // clean nearly every time, so "No typos found" was a line per run --
+        // around 250 a day in easylist -- reporting that nothing happened.
+        let total = total_typos.load(Ordering::Relaxed);
+        if total > 0 && !args.quiet {
             let files = files_with_typos.load(Ordering::Relaxed);
-            if total > 0 {
-                println!("\nFixed {} typo(s) in {} file(s)", total, files);
-            } else {
-                println!("\nNo typos found");
-            }
+            println!("\nFixed {} typo(s) in {} file(s)", total, files);
         }
     }
 

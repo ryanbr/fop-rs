@@ -4,6 +4,12 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- The typo scan says nothing when it finds nothing. With `fix-typos = true` in
+  `.fopconfig` the scan runs on every publish and the lists are clean nearly
+  every time, so "No typos found" was a line per run -- around 250 a day in
+  easylist -- announcing that nothing had happened. The count is still printed
+  when something was fixed, with the per-line before and after.
+
 - A push that failed because the remote could not be reached is tried again:
   the fetch that follows it gets up to three attempts, 2s then 4s apart. Only
   the five push retries existed before, and those are spent only on a rejected
