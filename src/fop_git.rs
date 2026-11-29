@@ -1984,15 +1984,26 @@ pub(crate) fn transient_network_failure(stderr: &str) -> bool {
     // transport failure, a misspelt path included, and every real outage also
     // prints the cause below it -- so keying on the cause costs nothing and
     // stops a bad remote spending the wait.
-    const TRANSIENT: [&str; 10] = [
+    const TRANSIENT: [&str; 15] = [
+        // ssh, which is how easylist is pushed
         "Could not resolve hostname",
         "Temporary failure in name resolution",
+        "kex_exchange_identification",
+        // https, worded by curl rather than ssh: a clone over https says
+        // "Could not resolve host:" where ssh says "hostname", so a remote on
+        // Gitea, GitLab or anything self-hosted got no retry at all until this
+        // was measured against both transports.
+        "Could not resolve host",
+        "Could not resolve proxy",
+        "RPC failed",
+        "returned error: 5",
+        // either transport
         "Connection timed out",
         "Connection refused",
         "Connection reset",
         "Operation timed out",
+        "Operation too slow",
         "The remote end hung up unexpectedly",
-        "kex_exchange_identification",
         "Failed to connect",
         "early EOF",
     ];

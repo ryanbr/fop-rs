@@ -15,6 +15,13 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   a repository that is not there and a conflict are answers rather than
   outages, and asking again would hold the lock for nothing. Measured: a DNS
   failure retries twice and gives up, a bad remote path does not retry at all.
+  Both transports are covered: https is worded by curl rather than ssh --
+  "Could not resolve host:" where ssh says "hostname" -- so a remote on Gitea,
+  GitLab or anything self-hosted had no retry until each was measured, and
+  curl's own RPC failures and 5xx replies are counted too. The rejection that
+  drives the push retries needs nothing added: those messages come from git
+  itself, and a race against a plain bare repository over the filesystem is
+  recognised the same as one against GitHub.
   Worth knowing that the wait is the three attempts as well as the 6s between
   them -- a resolver that hangs rather than failing took 47s in total -- and
   the lock is held throughout, so a longer outage is still left to the next

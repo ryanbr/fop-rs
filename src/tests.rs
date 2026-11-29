@@ -7112,6 +7112,13 @@ fn test_only_a_network_failure_is_worth_fetching_again() {
         "kex_exchange_identification: Connection closed by remote host\n",
         "fatal: unable to access 'https://github.com/x/y.git/': Failed to connect to github.com port 443\n",
         "fatal: the remote end hung up unexpectedly\nfatal: early EOF\n",
+        // https wordings, taken from git itself rather than guessed: curl says
+        // "host", ssh says "hostname".
+        "fatal: unable to access 'https://gitea.example/x/y.git/': Could not resolve host: gitea.example\n",
+        "fatal: unable to access 'https://x/y.git/': Could not resolve proxy: proxy.local\n",
+        "error: RPC failed; curl 56 Recv failure: Connection reset by peer\n",
+        "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\n",
+        "fatal: unable to access 'https://x/y.git/': Operation too slow. Less than 1000 bytes/sec transferred\n",
     ] {
         assert!(transient_network_failure(stderr), "should retry: {:?}", stderr);
     }
