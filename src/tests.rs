@@ -7150,23 +7150,234 @@ fn test_the_retry_limits_come_from_the_config_within_bounds() {
     // cannot ask for an unbounded wait: one is the floor, since zero would
     // mean not pushing or not fetching at all, and the ceilings keep a run
     // from queueing every other FOP behind it.
-    use crate::fop_git::{fetch_retries_for_test, push_retries_for_test, set_retry_limits};
+    use crate::fop_git::{fetch_retries, push_retries, set_retry_limits};
     let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (push_was, fetch_was) = (push_retries_for_test(), fetch_retries_for_test());
+    let (push_was, fetch_was) = (push_retries(), fetch_retries());
 
     // What FOP ships with, when the config says nothing.
     set_retry_limits(None, None);
-    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (push_was, fetch_was));
+    assert_eq!((push_retries(), fetch_retries()), (push_was, fetch_was));
 
     set_retry_limits(Some(8), Some(6));
-    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (8, 6));
+    assert_eq!((push_retries(), fetch_retries()), (8, 6));
 
     // Zero and the absurd are pulled back to the bounds rather than refused:
     // a malformed line should not stop a sort.
     set_retry_limits(Some(0), Some(0));
-    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (1, 1));
+    assert_eq!((push_retries(), fetch_retries()), (1, 1));
     set_retry_limits(Some(10_000), Some(10_000));
-    assert_eq!((push_retries_for_test(), fetch_retries_for_test()), (20, 10));
+    assert_eq!((push_retries(), fetch_retries()), (20, 10));
 
     set_retry_limits(Some(push_was), Some(fetch_was));
+}
+
+#[test]
+fn test_the_retry_budget_cuts_short_what_the_per_knob_bounds_allow() {
+    // The fetch retry nests inside each push cycle, so the two limits multiply.
+    // Bounding each alone left a legal pair -- push-retries = 20 with
+    // fetch-retries = 10 -- that would sleep for half an hour while holding the
+    // repository lock, which every waiting FOP gives up on after WAIT_LIMIT.
+    use crate::fop_git::{within_retry_budget, RETRY_BUDGET};
+    use std::time::Duration;
+    let budget = RETRY_BUDGET;
+
+    // Under the ceiling a waiter gives up at, with room left for the rest of
+    // the run: the lock is held throughout, not just during the retries.
+    assert!(
+        budget < crate::fop_lock::WAIT_LIMIT,
+        "budget {:?} must stay under the lock's {:?}",
+        budget,
+        crate::fop_lock::WAIT_LIMIT
+    );
+
+    // And far enough above zero to be worth having: derived from the lock's
+    // ceiling, so lowering that must not silently leave no room to retry in.
+    // The default fetch sequence alone spends 6s.
+    assert!(
+        budget >= Duration::from_secs(60),
+        "budget {:?} leaves too little to retry in",
+        budget
+    );
+
+    // Nothing spent yet, so the first retry always runs: the cap must not
+    // turn a brief outage into no retry at all.
+    assert!(within_retry_budget(Duration::ZERO, Duration::from_secs(2), budget));
+
+    // Walk the worst pair the bounds permit, as the two loops do.
+    let (mut spent, mut sleeps) = (Duration::ZERO, 0u32);
+    'cycles: for _cycle in 0..20 {
+        for tries in 1..10u64 {
+            let wait = Duration::from_secs(2 * tries);
+            if !within_retry_budget(spent, wait, budget) {
+                break 'cycles;
+            }
+            spent += wait;
+            sleeps += 1;
+        }
+    }
+    assert!(spent < budget, "sequence spent {:?}, over the budget", spent);
+    assert!(
+        sleeps < 20 * 9,
+        "the budget has to cut the sequence short, but all {} sleeps ran",
+        sleeps
+    );
+    // Unbounded, that pair sleeps 1800s; the budget stops it inside its own.
+    assert!(spent <= Duration::from_secs(300), "spent {:?}", spent);
+}
+
+/// The budget has to stop the loop that spends it, not just answer correctly
+/// when asked: a re-review found both call sites unexercised, so this drives
+/// the real `rebase_and_retry_push` against a remote whose hook rejects every
+/// push the way a lost race reads, and counts how many pushes it makes.
+#[cfg(unix)]
+#[test]
+fn test_the_retry_budget_stops_the_push_cycles() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let repo = ScratchRepo::new("budget-push");
+    let bare = repo.0.join("remote.git");
+    let out = std::process::Command::new("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&bare)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    // Every push is refused in git's own words for a lost race, and each
+    // attempt leaves a line behind to count.
+    let tally = repo.0.join("pushes");
+    let hook = bare.join("hooks").join("pre-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            // The sleep makes each cycle cost measurable time, which the
+            // last case below needs to tell a budget spanning the cycles
+            // from one that restarts with each.
+            "#!/bin/sh\ncat >/dev/null\necho x >> {}\nsleep 0.1\n\
+             echo ' ! [rejected] main -> main (fetch first)' >&2\n\
+             echo 'error: failed to push some refs' >&2\nexit 1\n",
+            tally.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    std::fs::write(repo.0.join("list.txt"), "[Adblock Plus 2.0]\n! T\n||b.example^\n").unwrap();
+    repo.git(&["add", "list.txt"]);
+    repo.git(&["commit", "-qm", "init"]);
+    repo.git(&["remote", "add", "origin", &bare.display().to_string()]);
+    // An upstream without pushing, which the hook would refuse.
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+
+    let base_cmd = vec![
+        "git".to_string(),
+        "-C".to_string(),
+        repo.0.display().to_string(),
+    ];
+    let pushes = || {
+        std::fs::read_to_string(&tally)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+
+    let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::fop_git::set_retry_limits(Some(5), Some(3));
+
+    // Nothing of the budget is left, so the first rejection ends it: one push,
+    // not the five `push-retries` allows.
+    assert!(!crate::fop_git::rebase_and_retry_push_for_test(&base_cmd, Duration::ZERO));
+    assert_eq!(pushes(), 1, "budget spent, so no cycle should follow the first");
+
+    // With budget to spare it uses every cycle, which is what makes the count
+    // above evidence of the guard rather than of some other early exit.
+    let _ = std::fs::remove_file(&tally);
+    assert!(!crate::fop_git::rebase_and_retry_push_for_test(
+        &base_cmd,
+        Duration::from_secs(600)
+    ));
+    assert_eq!(pushes(), 5, "every push-retries cycle should run inside the budget");
+
+    // The budget spans the cycles rather than restarting with each: a third
+    // of a second buys a couple of 0.1s cycles, not all five. Measured as a
+    // ceiling, not an exact count, so a slow or fast machine cannot flip it.
+    let _ = std::fs::remove_file(&tally);
+    assert!(!crate::fop_git::rebase_and_retry_push_for_test(
+        &base_cmd,
+        Duration::from_millis(330)
+    ));
+    let spanning = pushes();
+    assert!(
+        (1..5).contains(&spanning),
+        "a budget spanning the cycles should stop short of all five, got {}",
+        spanning
+    );
+}
+
+/// The other place the budget is spent: the fetch retry inside a push cycle.
+/// A fake ssh command fails the way an unreachable remote does, so the loop
+/// runs without depending on DNS, and each attempt leaves a line to count.
+#[cfg(unix)]
+#[test]
+fn test_the_retry_budget_stops_the_fetch_waits() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let repo = ScratchRepo::new("budget-fetch");
+    let tally = repo.0.join("fetches");
+    let ssh = repo.0.join("fake-ssh");
+    std::fs::write(
+        &ssh,
+        format!(
+            // git calls ssh twice per fetch -- a `-G` config probe, then the
+            // connection -- so only the connection is counted, or one attempt
+            // reads as two.
+            "#!/bin/sh\ncase \"$*\" in *git-upload-pack*) echo x >> {} ;; esac\n\
+             echo 'ssh: Could not resolve hostname nohost.invalid: Name or service not known' >&2\n\
+             echo 'fatal: Could not read from remote repository.' >&2\nexit 255\n",
+            tally.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    std::fs::write(repo.0.join("list.txt"), "[Adblock Plus 2.0]\n! T\n||b.example^\n").unwrap();
+    repo.git(&["add", "list.txt"]);
+    repo.git(&["commit", "-qm", "init"]);
+    repo.git(&["remote", "add", "origin", "ssh://nohost.invalid/x.git"]);
+    repo.git(&["config", "core.sshCommand", &ssh.display().to_string()]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+
+    let base_cmd = vec![
+        "git".to_string(),
+        "-C".to_string(),
+        repo.0.display().to_string(),
+    ];
+    let fetches = || {
+        std::fs::read_to_string(&tally)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+
+    let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // One push cycle, two fetch attempts allowed: enough to tell a stopped
+    // retry from an exhausted one without sleeping long.
+    crate::fop_git::set_retry_limits(Some(1), Some(2));
+
+    // No budget, so the 2s wait before a second attempt never starts.
+    assert!(!crate::fop_git::rebase_and_retry_push_for_test(&base_cmd, Duration::ZERO));
+    assert_eq!(fetches(), 1, "budget spent, so the wait must not be started");
+
+    // Room for the wait, so the second attempt runs -- proving the count above
+    // comes from the guard and not from the fetch limit alone.
+    let _ = std::fs::remove_file(&tally);
+    assert!(!crate::fop_git::rebase_and_retry_push_for_test(
+        &base_cmd,
+        Duration::from_secs(600)
+    ));
+    assert_eq!(fetches(), 2, "within the budget both fetch attempts should run");
+
+    crate::fop_git::set_retry_limits(Some(5), Some(3));
 }

@@ -1790,7 +1790,7 @@ fn handle_push_failure(
     commit_url_template: Option<&str>,
 ) {
     let published = rebase_on_fail
-        && rebase_and_retry_push(base_cmd, repo, quiet, push_error, comment, no_color, is_masked, commit_url_template);
+        && rebase_and_retry_push(base_cmd, repo, quiet, push_error, comment, no_color, is_masked, commit_url_template, RETRY_BUDGET);
     if !rebase_on_fail {
         eprint!("{}", push_error);
         eprintln!("Push failed. Run 'git pull --rebase' then 'git push'.");
@@ -1984,21 +1984,54 @@ pub fn set_retry_limits(push: Option<usize>, fetch: Option<usize>) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn push_retries_for_test() -> usize {
-    push_retries()
+/// Ceiling on the whole retry sequence, push cycles and fetch waits together.
+///
+/// The two limits nest -- the fetch retry sits inside each push cycle -- so
+/// they multiply rather than add, and bounding each one alone was not enough:
+/// `push-retries = 20` with `fetch-retries = 10` is a legal pair that would
+/// spend half an hour sleeping, while every other FOP waiting for the
+/// repository lock gives up after `fop_lock::WAIT_LIMIT`. Half that limit, so
+/// the rest of the run -- the sort, the commit, the push itself -- still fits
+/// inside what a waiter will sit through.
+pub(crate) const RETRY_BUDGET: std::time::Duration =
+    std::time::Duration::from_secs(crate::fop_lock::WAIT_LIMIT.as_secs() / 2);
+
+/// Whether one more retry, and the wait before it, still fit `budget`.
+pub(crate) fn within_retry_budget(
+    spent: std::time::Duration,
+    next_wait: std::time::Duration,
+    budget: std::time::Duration,
+) -> bool {
+    spent.saturating_add(next_wait) < budget
 }
 
+/// Drive the real retry loop with a chosen budget, so the two places that
+/// spend it are exercised rather than only the arithmetic they call. This one
+/// stays while the other test accessors went: it fixes seven arguments the
+/// tests have no opinion about, rather than passing a call straight through.
 #[cfg(test)]
-pub(crate) fn fetch_retries_for_test() -> usize {
-    fetch_retries()
+pub(crate) fn rebase_and_retry_push_for_test(
+    base_cmd: &[String],
+    budget: std::time::Duration,
+) -> bool {
+    rebase_and_retry_push(
+        base_cmd,
+        &GIT,
+        true,
+        "! [rejected] main -> main (fetch first)\n",
+        None,
+        true,
+        false,
+        None,
+        budget,
+    )
 }
 
-fn push_retries() -> usize {
+pub(crate) fn push_retries() -> usize {
     PUSH_RETRIES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn fetch_retries() -> usize {
+pub(crate) fn fetch_retries() -> usize {
     FETCH_RETRIES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -2054,7 +2087,7 @@ pub(crate) fn transient_network_failure(stderr: &str) -> bool {
 /// Attempt rebase and retry push after initial push failure. Whether the
 /// commit was published.
 #[allow(clippy::too_many_arguments)]
-fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool, first_error: &str, comment: Option<&str>, no_color: bool, is_masked: bool, commit_url_template: Option<&str>) -> bool {
+fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool, first_error: &str, comment: Option<&str>, no_color: bool, is_masked: bool, commit_url_template: Option<&str>, budget: std::time::Duration) -> bool {
     // The usual cause is benign -- someone else pushed first -- and git's raw
     // "! [remote rejected] ... failed to push" reads as if the commit were
     // lost, so say what is happening instead. Anything else, git says best.
@@ -2068,6 +2101,9 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
             eprintln!("Push failed. Attempting rebase...");
         }
     }
+    // Spent across every cycle and wait below, not per attempt: see
+    // `RETRY_BUDGET` for why the per-knob bounds do not cover the pair.
+    let retry_started = std::time::Instant::now();
     for attempt in 1..=push_retries() {
         let Ok(mut output) = fetch_and_rebase(base_cmd, repo, true) else {
             eprintln!("Rebase failed to execute. Run manually:");
@@ -2085,6 +2121,17 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
             && transient_network_failure(&String::from_utf8_lossy(&output.stderr))
         {
             let wait = FETCH_RETRY_WAIT * tries as u32;
+            let spent = retry_started.elapsed();
+            if !within_retry_budget(spent, wait, budget) {
+                if !quiet {
+                    eprintln!(
+                        "Could not reach the remote, and {}s of the {}s retry budget is spent. Stopping here: the repository lock is held meanwhile.",
+                        spent.as_secs(),
+                        budget.as_secs()
+                    );
+                }
+                break;
+            }
             if !quiet {
                 eprintln!(
                     "Could not reach the remote. Trying again in {}s ({} of {})...",
@@ -2182,10 +2229,23 @@ fn rebase_and_retry_push(base_cmd: &[String], repo: &RepoDefinition, quiet: bool
 
         let stderr_text = String::from_utf8_lossy(&retry.stderr);
         if remote_moved_on(&stderr_text) && attempt < push_retries() {
-            if !quiet {
-                eprintln!("The remote moved on again. Retrying ({}/{})...", attempt + 1, push_retries());
+            let spent = retry_started.elapsed();
+            if within_retry_budget(spent, std::time::Duration::ZERO, budget) {
+                if !quiet {
+                    eprintln!("The remote moved on again. Retrying ({}/{})...", attempt + 1, push_retries());
+                }
+                continue;
             }
-            continue;
+            // Falls through to the advice below, which leaves the commit in
+            // place and says what to run: better than holding the lock past
+            // what another FOP will wait for it.
+            if !quiet {
+                eprintln!(
+                    "The remote moved on again, but {}s of the {}s retry budget is spent. Stopping here: the repository lock is held meanwhile.",
+                    spent.as_secs(),
+                    budget.as_secs()
+                );
+            }
         }
         if !stderr_text.is_empty() {
             eprint!("{}", stderr_text);

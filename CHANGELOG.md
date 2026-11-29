@@ -10,6 +10,16 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   easylist -- announcing that nothing had happened. The count is still printed
   when something was fixed, with the per-line before and after.
 
+- The retry sequence as a whole now stops after half the time a FOP waiting for
+  the repository lock will sit through. Bounding each limit alone was not
+  enough: the fetch retry nests inside each push cycle, so the two multiply
+  rather than add, and `push-retries = 20` with `fetch-retries = 10` was a
+  legal pair that would spend half an hour sleeping while holding the lock --
+  three times what any waiter gives it before exiting. Derived from the lock's
+  own ceiling in code rather than written as a number, so the two cannot drift
+  apart. The defaults are nowhere near it, and a run that stops this way leaves
+  the commit in place and prints what to run, as the other retry exits do.
+
 - `push-retries` and `fetch-retries` in `.fopconfig` set what FOP had fixed at
   5 and 3. What is worth waiting for depends on the remote: a race is common
   against a busy shared repository and an outage brief against GitHub, while a

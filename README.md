@@ -227,8 +227,10 @@ convert-trusted = false
 # Rebase-and-retry cycles after a push the remote rejected, 1-20 (default 5)
 push-retries = 5
 # Fetch attempts when the remote cannot be reached, 1-10 (default 3), 2s apart
-# and widening. Both are spent while the repository lock is held, which is why
-# they are bounded: a run that keeps retrying keeps another FOP queued behind it
+# and widening. The fetch retry sits inside each push cycle, so the two
+# multiply rather than add, and the whole sequence stops after half the time a
+# FOP waiting for the repository lock will sit through -- the lock is held
+# throughout, so no pair of these can outlast what is queued behind it
 fetch-retries = 3
 # Fix cosmetic typos during sort
 fix-typos = false

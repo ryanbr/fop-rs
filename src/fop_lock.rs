@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 /// How long to wait for another FOP before giving up. Generous against a normal
 /// hold, which measures a fraction of a second plus the push, and far short of
 /// the interval between publish runs.
-const WAIT_LIMIT: Duration = Duration::from_secs(600);
+pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(600);
 
 /// `File::lock` blocks with no way to time out, so the wait polls `try_lock`.
 /// The interval starts short, so the common case of a hold that is already
