@@ -4,6 +4,54 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- `--add-timestamp=` stamps the files it names and no others. It had become a
+  single global flag -- true as soon as anything was named -- which the sort
+  then applied to every file it wrote, so naming one list rewrote
+  `! Last modified` in all of them. That is the same silent publish as the
+  checksum bug by another route: a file handed a fresh timestamp, with no
+  checksum pass of its own, goes out carrying a checksum for its previous text.
+  Both options resolve through one `file_named` helper now, by file name or
+  path suffix, as `--add-checksum=` already did; a `[filename]` section is
+  unaffected, having always been scoped to its file.
+- Tests run the built binary where the behaviour lives in `main.rs`'s own
+  wiring. Which file a named option resolves to, and which passes open, sit
+  inside `process_location` and its closures, out of reach of the unit tests --
+  and mutations there survived a suite that covered every helper they call.
+  Reverting either fix above now fails `tests/cli.rs`.
+
+- A `[filename]` section asking for `add-checksum` is honoured on its own. It
+  was parsed and then dropped: the pass that writes checksums only opened for a
+  file named on the command line or in the global list, and the test for
+  overrides sat inside that pass, where it never ran. The two options are
+  written in different places -- the timestamp inside the sort, the checksum
+  only afterwards -- so a file with both came out carrying a fresh
+  `! Last modified` and a checksum for the text before it. That fails
+  validation, in the published list, with nothing said: EasyListHebrew escaped
+  it only because their workflow calls `--add-checksum=` again afterwards, a
+  call that looked redundant and was not. The sort is told as well, so it stops
+  advising that `add-checksum = true` be added to a file that already has it.
+
+- A misspelled `.fopconfig` setting is reported instead of ignored. Every key
+  FOP reads is listed in one table, and anything else in the file -- at the top
+  level or in a `[filename]` section -- is named once after the config is read:
+  `Ignoring 4 unrecognised setting(s) in .fopconfig: [l.txt] no-sorts,
+  ignoredir, no-combine-hastext, sort-by-domains`. Silence was the wrong answer
+  for a hand-written file: `no-combine-hastext` leaves the has-text merge on
+  and `sort-by-domains` leaves the order alone, while the reader believes
+  otherwise. It warns and continues, so a config carrying a key for a newer FOP
+  still runs, and a correct key beside a typo still applies. The table is kept
+  level with the code by a test that extracts the keys from main.rs itself, and
+  dropping an entry fails to compile on the array length before that test even
+  runs. `;` counts as a comment now alongside `#` -- it never set anything, a
+  `; note = x` line being read as a key called "; note" and dropped, but
+  reporting unknown keys would have told anyone used to INI files that their
+  comment was a bad setting.
+- `--show-config` no longer blocks when nothing is watching. It ended with
+  "Press Enter to continue...", which made it unusable from a script -- it hung
+  until stdin closed, in a git repository or out of one, with `--no-commit` or
+  without. The pause is now gated on an interactive stdin: 124 under `timeout`
+  before, 0 now, and no prompt in piped output.
+
 - Two lists sharing a stem no longer race on the file the sort writes through.
   It was `filename.with_extension("temp")`, so `a.txt` and `a.list` both became
   `a.temp` -- and with more than one extension in `file-extensions` the two are

@@ -1,0 +1,118 @@
+//! End-to-end checks that run the built binary.
+//!
+//! Some behaviour lives in `main.rs`'s own wiring -- which file a named option
+//! resolves to, which passes open -- and cannot be reached from the unit tests
+//! in `src/tests.rs`, because the code is inside `process_location` and its
+//! closures. Mutations there survived a suite that otherwise covers the
+//! helpers they call, so the wiring gets checked here instead, by running FOP
+//! the way a list maintainer does.
+
+use std::path::Path;
+use std::process::Command;
+
+fn fop() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_fop"))
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("fop-cli-{}-{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write_list(dir: &Path, name: &str, title: &str) {
+    std::fs::write(
+        dir.join(name),
+        format!("[Adblock Plus 2.0]\n! Title: {}\n! Last modified: 1 Jan 2020 00:00 UTC\nb.com##.ad\na.com##.ad\n", title),
+    )
+    .unwrap();
+}
+
+fn third_line(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name))
+        .unwrap()
+        .lines()
+        .nth(2)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Naming one file for `--add-timestamp=` must stamp that file and no other.
+/// It used to stamp every sorted file: the flag became a single global bool,
+/// true as soon as anything was named, and an unnamed file given a fresh
+/// timestamp is published with a checksum for its previous text.
+#[test]
+fn naming_one_file_for_a_timestamp_leaves_the_others_alone() {
+    let dir = scratch("ts");
+    write_list(&dir, "named.txt", "named");
+    write_list(&dir, "other.txt", "other");
+
+    let out = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--add-timestamp=named.txt")
+        .arg(".")
+        .output()
+        .expect("failed to run fop");
+    assert!(out.status.success(), "fop failed: {}", String::from_utf8_lossy(&out.stderr));
+
+    assert!(
+        third_line(&dir, "named.txt") != "! Last modified: 1 Jan 2020 00:00 UTC",
+        "the named file was not stamped"
+    );
+    assert_eq!(
+        third_line(&dir, "other.txt"),
+        "! Last modified: 1 Jan 2020 00:00 UTC",
+        "an unnamed file was stamped"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `[filename]` section asking for `add-checksum` has to be honoured on its
+/// own. The pass that writes checksums only opened for a file named on the
+/// command line, so a file with both options came out with a fresh
+/// `! Last modified` and a checksum for the text before it.
+#[test]
+fn a_file_section_alone_produces_a_valid_checksum() {
+    let dir = scratch("cs");
+    std::fs::write(
+        dir.join("l.txt"),
+        "[Adblock Plus 2.0]\n! Checksum: AAAA\n! Title: t\n! Last modified: 1 Jan 2020 00:00 UTC\nb.com##.ad\na.com##.ad\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join(".fopconfig"),
+        "no-commit = true\n\n[l.txt]\nadd-checksum = true\nadd-timestamp = true\n",
+    )
+    .unwrap();
+
+    // From inside the directory: `.fopconfig` is found relative to the
+    // current directory, not to the path being sorted.
+    let sorted = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg(".")
+        .output()
+        .expect("failed to run fop");
+    assert!(sorted.status.success());
+    let log = format!("{}{}", String::from_utf8_lossy(&sorted.stderr), String::from_utf8_lossy(&sorted.stdout));
+    assert!(
+        !log.contains("Checksum not updated"),
+        "advised adding a setting the file already has: {}",
+        log
+    );
+
+    let check = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--validate-checksum=l.txt")
+        .output()
+        .expect("failed to run fop");
+    assert!(
+        check.status.success(),
+        "checksum did not validate after one run: {}",
+        String::from_utf8_lossy(&check.stdout)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

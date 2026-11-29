@@ -70,7 +70,7 @@ use ahash::AHashSet as HashSet;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use owo_colors::OwoColorize;
@@ -543,9 +543,9 @@ fn sort_config_from(args: &Args) -> SortConfig<'_> {
         no_color: args.no_color,
         dry_run: args.output_diff.is_some() || args.output_diff_individual || args.output_changed || args.benchmark,
         output_changed: args.output_changed,
-        add_timestamp: !args.add_timestamp.is_empty(),
-        // Per file, so this is only the default; `file_config` resolves the
+        // Per file, so these are only defaults; `file_config` resolves the
         // named lists and any `[filename]` section against the actual path.
+        add_timestamp: false,
         add_checksum: false,
         benchmark: args.benchmark,
     }
@@ -592,11 +592,122 @@ impl FileOverrides {
         if let Some(v) = self.no_combine_has_text { config.combine_has_text = !v; }
         if let Some(v) = self.sort_by_domain { config.sort_by_domain = v; }
         if let Some(true) = self.add_timestamp { config.add_timestamp = true; }
+        // The sort does not write the checksum -- the pass after it does -- so
+        // this only tells the sort not to warn that the checksum went stale.
+        // Without it a file whose checksum is about to be rewritten reports
+        // itself as needing `add-checksum = true`, which it already has.
+        // `file_config` used to do this on its own, beside its call to this
+        // method; one place is enough now that every override comes through
+        // here.
+        if let Some(true) = self.add_checksum { config.add_checksum = true; }
     }
 }
 
+/// Whether `path` is one of the files named for an option like
+/// `--add-timestamp=` or `--add-checksum=`.
+///
+/// Both resolve the same way, by file name or by path suffix, and both have to
+/// resolve per file: `add_timestamp` was a single global bool, true as soon as
+/// any file was named, so naming one file rewrote `! Last modified` in every
+/// sorted file -- and a file that gets a fresh timestamp without being in the
+/// checksum list ends up published with a checksum for its previous text.
+fn file_named(path: &Path, named: &[String]) -> bool {
+    named.iter().any(|f| {
+        path.file_name().and_then(|n| n.to_str()) == Some(f.as_str()) || path.ends_with(f.as_str())
+    })
+}
+
+/// Whether the checksum pass has to run at all.
+///
+/// A `[file]` section asking for a checksum has to open it as much as a named
+/// file does. The test inside the pass already honours overrides, but the pass
+/// itself never ran for them, and the two options are written in different
+/// places: the timestamp inside the sort, the checksum only afterwards. So a
+/// file carrying both came out with a fresh `! Last modified` and a checksum
+/// for the text before it -- invalid, silently, in the published list.
+/// EasyListHebrew escaped it only by calling `--add-checksum=` again in their
+/// workflow.
+fn checksum_pass_wanted(
+    named: &[String],
+    file_overrides: &ahash::AHashMap<String, FileOverrides>,
+) -> bool {
+    !named.is_empty() || file_overrides.values().any(|o| o.add_checksum == Some(true))
+}
+
+/// Every key `.fopconfig` understands outside a `[filename]` section.
+///
+/// Here so a misspelling can be reported rather than ignored: a config is
+/// hand-written, and `no-combine-hastext` or `sort-by-domains` used to be
+/// accepted in silence while the setting stayed at its default -- the reader
+/// believing it had been turned on. Kept honest by
+/// `test_the_known_config_keys_match_what_is_read`, which pulls the keys out
+/// of this file's own source and compares, so adding a setting without listing
+/// it here fails the suite.
+pub(crate) const KNOWN_CONFIG_KEYS: [&str; 60] = [
+    "abp-convert",
+    "add-checksum",
+    "add-timestamp",
+    "adguard-convert",
+    "alt-sort",
+    "auto-banned-remove",
+    "auto-fix",
+    "backup",
+    "check-banned-list",
+    "check-rules-on-add",
+    "ci",
+    "comments",
+    "commit-all",
+    "commit-mask",
+    "commit-mask-bare",
+    "commit-mask-exempt-hosts",
+    "commit-mask-users",
+    "commit-url-template",
+    "convert-trusted",
+    "create-pr",
+    "direct-push-users",
+    "disable-ignored",
+    "fetch-retries",
+    "file-extensions",
+    "fix-typos",
+    "fix-typos-on-add",
+    "git-binary",
+    "git-pr-branch",
+    "history",
+    "ignore-all-but",
+    "ignore-dot-domains",
+    "ignore-line-minimum",
+    "ignoredirs",
+    "ignorefiles",
+    "keep-empty-lines",
+    "limited-quiet",
+    "localhost",
+    "localhost-files",
+    "no-color",
+    "no-combine-has-text",
+    "no-commit",
+    "no-drop-covered-domains",
+    "no-large-warning",
+    "no-msg-check",
+    "no-repo-lock",
+    "no-sort",
+    "no-ubo-convert",
+    "only-sort-changed",
+    "output-diff",
+    "parse-adguard",
+    "parse-adguard-files",
+    "pr-show-changes",
+    "push-retries",
+    "quiet",
+    "rebase-on-fail",
+    "remove-bad-rules",
+    "remove-non-domain-on-add",
+    "sort-by-domain",
+    "threads",
+    "warning-output",
+];
+
 /// Apply a key=value pair to a FileOverrides entry
-fn apply_file_override(entry: &mut FileOverrides, key: &str, value: &str) {
+fn apply_file_override(entry: &mut FileOverrides, key: &str, value: &str) -> bool {
     let b = value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes");
     match key {
         "no-sort" => entry.no_sort = Some(b),
@@ -616,8 +727,9 @@ fn apply_file_override(entry: &mut FileOverrides, key: &str, value: &str) {
         "ignore-dot-domains" => entry.ignore_dot_domains = Some(b),
         "fix-typos" => entry.fix_typos = Some(b),
         "ignore-line-minimum" => entry.ignore_line_minimum = Some(b),
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 /// Load configuration from .fopconfig file
@@ -648,10 +760,18 @@ fn load_config(custom_path: Option<&PathBuf>) -> (HashMap<String, String>, ahash
     if let Some(path) = config_path.as_ref() {
         if let Ok(content) = fs::read_to_string(path) {
             let mut current_section: Option<String> = None;
+            // Collected rather than reported one by one: a config with three
+            // typos should say so once, not three times.
+            let mut unknown: Vec<String> = Vec::new();
             for line in content.lines() {
                 let line = line.trim();
                 // Skip comments and empty lines
-                if line.is_empty() || line.starts_with('#') {
+                // `;` counts as a comment as well as `#`. It never set
+                // anything -- a `; note = x` line was read as a key called
+                // "; note" and dropped -- but now that unknown keys are
+                // reported, leaving it would tell anyone used to INI files
+                // that their comment is a bad setting.
+                if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
                     continue;
                 }
                 // Detect [filename] section header
@@ -665,11 +785,31 @@ fn load_config(custom_path: Option<&PathBuf>) -> (HashMap<String, String>, ahash
                     let value = line[eq_pos + 1..].trim();
                     if let Some(ref section) = current_section {
                         let entry = file_overrides.entry(section.clone()).or_default();
-                        apply_file_override(entry, key, value);
+                        if !apply_file_override(entry, key, value) {
+                            unknown.push(format!("[{}] {}", section, key));
+                        }
                     } else {
+                        if !KNOWN_CONFIG_KEYS.contains(&key) {
+                            unknown.push(key.to_string());
+                        }
                         config.insert(key.to_string(), value.to_string());
                     }
                 }
+            }
+            // Said once, after the whole file is read. A setting FOP does not
+            // know did nothing, and silence let the reader believe otherwise:
+            // `no-combine-hastext` leaves the merge on, `sort-by-domains`
+            // leaves the order alone. Not fatal -- a config carrying a key for
+            // a newer FOP should still run -- so this warns and continues.
+            if !unknown.is_empty() {
+                unknown.sort_unstable();
+                unknown.dedup();
+                write_warning(&format!(
+                    "Ignoring {} unrecognised setting(s) in {}: {}",
+                    unknown.len(),
+                    path.display(),
+                    unknown.join(", ")
+                ));
             }
         }
     }
@@ -1460,10 +1600,16 @@ impl Args {
         }
 
         println!();
-        print!("Press Enter to continue...");
-        io::stdout().flush().unwrap();
-        let mut input = String::new();
-        let _ = io::stdin().read_line(&mut input);
+        // Only where someone is there to press it. The pause made
+        // `--show-config` unusable from a script -- it blocks until stdin
+        // closes, which cost two hung runs and, in a live repository, two
+        // minutes of a held lock while it sat at the prompt.
+        if io::stdin().is_terminal() {
+            print!("Press Enter to continue...");
+            io::stdout().flush().unwrap();
+            let mut input = String::new();
+            let _ = io::stdin().read_line(&mut input);
+        }
     }
 }
 
@@ -2735,20 +2881,14 @@ fn process_location(
             no_color,
             dry_run: sort_config.dry_run,
             output_changed: sort_config.output_changed,
-            add_timestamp: sort_config.add_timestamp,
-            add_checksum: add_checksum.iter().any(|f| {
-                path.file_name().and_then(|n| n.to_str()) == Some(f.as_str())
-                    || path.ends_with(f.as_str())
-            }),
+            add_timestamp: file_named(path, add_timestamp),
+            add_checksum: file_named(path, add_checksum),
             benchmark: sort_config.benchmark,
         };
         // Apply per-file overrides from [filename] sections in .fopconfig
         if let Some(fname) = path.file_name().and_then(|n| n.to_str()) {
             if let Some(overrides) = file_overrides.get(fname) {
                 overrides.apply_to(&mut config);
-                if overrides.add_checksum == Some(true) {
-                    config.add_checksum = true;
-                }
             }
         }
         config
@@ -2891,7 +3031,14 @@ fn process_location(
     }
 
     // Add checksums to specified files (after sorting, before commit)
-    if !sort_config.dry_run && !add_checksum.is_empty() {
+    // A `[file]` section asking for a checksum has to open this pass as much as
+    // a named file does. The test inside the loop already honours overrides,
+    // but the pass never ran for them: the timestamp is written inside the sort
+    // and the checksum only here, so a file carrying both options came out with
+    // a fresh `! Last modified` and a checksum for the text before it -- which
+    // fails validation, silently, in the published list. EasyListHebrew only
+    // escaped it by calling `--add-checksum=` again afterwards.
+    if !sort_config.dry_run && checksum_pass_wanted(add_checksum, file_overrides) {
         for entry in &entries {
             if entry_is_file(entry, &root) {
                 let path = entry.path();

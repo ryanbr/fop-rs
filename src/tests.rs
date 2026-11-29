@@ -7610,3 +7610,159 @@ fn test_the_sort_temp_path_is_per_file_not_per_stem() {
     // A file with no extension of its own still gets one.
     assert_eq!(temp_path_for(Path::new("/l/hosts")), Path::new("/l/hosts.temp"));
 }
+
+/// The key table has to stay level with what the code actually reads, or the
+/// warning it drives turns into noise about real settings. Pulled out of this
+/// crate's own source rather than maintained by hand.
+#[test]
+fn test_the_known_config_keys_match_what_is_read() {
+    let src = include_str!("main.rs");
+    let flat: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let mut read: Vec<String> = Vec::new();
+    for pat in [
+        "parse_bool(&config, \"",
+        "parse_list(&config, \"",
+        "parse_extensions(&config, \"",
+        "parse_comment_chars(&config, \"",
+        "config .get(\"",
+        "config.get(\"",
+    ] {
+        let mut rest = flat.as_str();
+        while let Some(i) = rest.find(pat) {
+            rest = &rest[i + pat.len()..];
+            if let Some(end) = rest.find('"') {
+                let key = &rest[..end];
+                if !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'-' || b.is_ascii_digit()) {
+                    read.push(key.to_string());
+                }
+            }
+        }
+    }
+    read.sort();
+    read.dedup();
+
+    let known: Vec<String> = crate::KNOWN_CONFIG_KEYS.iter().map(|s| s.to_string()).collect();
+    let missing: Vec<&String> = read.iter().filter(|k| !known.contains(k)).collect();
+    let stale: Vec<&String> = known.iter().filter(|k| !read.contains(k)).collect();
+
+    assert!(
+        missing.is_empty(),
+        "read from .fopconfig but absent from KNOWN_CONFIG_KEYS, so a real setting would be reported as unrecognised: {:?}",
+        missing
+    );
+    assert!(
+        stale.is_empty(),
+        "listed in KNOWN_CONFIG_KEYS but never read, so a typo of it would pass unreported: {:?}",
+        stale
+    );
+    assert!(read.len() > 50, "only found {} keys; the extraction is broken", read.len());
+}
+
+/// A misspelled setting is reported rather than ignored, in a section as well
+/// as at the top level, and a correct one still applies.
+#[test]
+fn test_unrecognised_config_keys_are_reported() {
+    use std::sync::atomic::Ordering;
+    let dir = std::env::temp_dir().join(format!("fop-test-cfgkeys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = dir.join(".fopconfig");
+    std::fs::write(
+        &cfg,
+        "sort-by-domains = true\nsort-by-domain = true\n# hash note = ignored\n; semi note = ignored\n\n[l.txt]\nno-sorts = true\nfix-typos = true\n",
+    )
+    .unwrap();
+
+    let _guard = GLOBAL_STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::WARNING_BUFFER.lock().unwrap().clear();
+    crate::WARNING_TO_FILE.store(true, Ordering::Relaxed);
+    let (config, overrides, _) = crate::load_config(Some(&cfg));
+    let msgs = crate::WARNING_BUFFER.lock().unwrap().clone();
+    crate::WARNING_TO_FILE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let warned = msgs.iter().find(|m| m.contains("unrecognised"));
+    let warned = warned.unwrap_or_else(|| panic!("nothing warned, got {:?}", msgs));
+    assert!(warned.contains("sort-by-domains"), "{}", warned);
+    assert!(warned.contains("[l.txt] no-sorts"), "{}", warned);
+    // The valid ones are untouched by the check.
+    assert!(!warned.contains("sort-by-domain,"), "flagged a real key: {}", warned);
+    // Neither comment style is a setting, so neither is reported as one.
+    assert!(!warned.contains("note"), "flagged a comment: {}", warned);
+    assert_eq!(warned.matches("unrecognised").count(), 1, "{}", warned);
+    assert_eq!(config.get("sort-by-domain").map(String::as_str), Some("true"));
+    assert_eq!(overrides.get("l.txt").and_then(|o| o.fix_typos), Some(true));
+}
+
+/// A `[file]` section asking for a checksum has to be honoured as fully as a
+/// named file. The timestamp is written inside the sort and the checksum only
+/// in the pass after it, so a file carrying both options used to come out with
+/// a fresh `! Last modified` and a checksum for the text before it -- invalid,
+/// and only in the published list.
+#[test]
+fn test_a_file_section_can_ask_for_a_checksum_on_its_own() {
+    use ahash::AHashMap;
+
+    // The pass must open for an override alone, not only for a named file.
+    let mut overrides: AHashMap<String, crate::FileOverrides> = AHashMap::new();
+    assert!(
+        !crate::checksum_pass_wanted(&[], &overrides),
+        "nothing asked for a checksum, so the pass should stay shut"
+    );
+    assert!(crate::checksum_pass_wanted(&["l.txt".to_string()], &overrides));
+
+    let mut entry = crate::FileOverrides::default();
+    crate::apply_file_override(&mut entry, "add-checksum", "true");
+    overrides.insert("l.txt".to_string(), entry);
+    assert!(
+        crate::checksum_pass_wanted(&[], &overrides),
+        "a [file] section asking for a checksum must open the pass"
+    );
+
+    // And a section asking for something else must not.
+    let mut other: AHashMap<String, crate::FileOverrides> = AHashMap::new();
+    let mut e2 = crate::FileOverrides::default();
+    crate::apply_file_override(&mut e2, "add-timestamp", "true");
+    other.insert("l.txt".to_string(), e2);
+    assert!(!crate::checksum_pass_wanted(&[], &other));
+
+    // The sort also has to know, or it warns that the checksum it is about to
+    // have rewritten went stale.
+    let chars = vec!["!".to_string()];
+    let mut config = test_sort_config(&chars);
+    config.add_checksum = false;
+    let mut ov = crate::FileOverrides::default();
+    crate::apply_file_override(&mut ov, "add-checksum", "true");
+    ov.apply_to(&mut config);
+    assert!(config.add_checksum, "the override never reached the sort config");
+}
+
+/// `--add-timestamp=` and `--add-checksum=` name files, so both have to be
+/// decided per file. `add_timestamp` was one global bool, true as soon as any
+/// file was named, so naming one file rewrote `! Last modified` in every
+/// sorted file -- and an unnamed file given a fresh timestamp, with no
+/// checksum pass of its own, publishes a checksum for its previous text.
+#[test]
+fn test_named_file_options_are_resolved_per_file() {
+    use crate::file_named;
+    use std::path::Path;
+
+    let named = vec!["EasyListHebrew.txt".to_string()];
+    assert!(file_named(Path::new("/lists/EasyListHebrew.txt"), &named));
+    assert!(!file_named(Path::new("/lists/other.txt"), &named));
+    // A path suffix names it too, which is how a file in a subdirectory is
+    // reached.
+    assert!(file_named(Path::new("/lists/sub/EasyListHebrew.txt"), &named));
+    let by_path = vec!["sub/EasyListHebrew.txt".to_string()];
+    assert!(file_named(Path::new("/lists/sub/EasyListHebrew.txt"), &by_path));
+    assert!(!file_named(Path::new("/lists/EasyListHebrew.txt"), &by_path));
+    // Nothing named means nothing matches, which is what makes the default
+    // safe: a file is only stamped when it was asked for.
+    assert!(!file_named(Path::new("/lists/EasyListHebrew.txt"), &[]));
+
+    // A boolean in a list-valued key names a file called "true", and so
+    // matches nothing -- the shape that silently did nothing for checksums.
+    let boolish = vec!["true".to_string()];
+    assert!(!file_named(Path::new("/lists/EasyListHebrew.txt"), &boolish));
+}
