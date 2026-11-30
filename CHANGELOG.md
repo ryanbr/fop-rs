@@ -2,7 +2,7 @@
 
 All notable changes to FOP (Filter Orderer and Preener) are documented in this file.
 
-## [Unreleased]
+## [6.3.0] - 2026-11-30
 
 - `--add-timestamp=` stamps the files it names and no others. It had become a
   single global flag -- true as soon as anything was named -- which the sort
