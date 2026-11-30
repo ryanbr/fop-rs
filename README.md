@@ -166,6 +166,12 @@ no-commit = false
 # Skip uBO to ABP option conversion
 no-ubo-convert = false
 
+# Convert :-abp-has/:-abp-contains to :has/:has-text
+abp-convert = false
+
+# Promote :has-text() separators to AdGuard's #?# / #@?#
+adguard-convert = false
+
 # Keep a domain another entry in the same list already covers
 no-drop-covered-domains = false
 no-combine-has-text = false
@@ -183,6 +189,9 @@ alt-sort = false
 # Treat every file as a hosts file (not needed for recognition, only to force it)
 localhost = false
 
+# Force hosts-file handling on named files only (comma-separated)
+localhost-files =
+
 # Disable colored output
 no-color = false
 
@@ -198,11 +207,26 @@ keep-empty-lines = false
 # Don't mention rules whose domain has no dot
 ignore-dot-domains = false
 
+# Characters a rule must have to be kept; 3 by default, 0 for no floor.
+# Raising it REMOVES rules -- over easylist's 201,258 a floor of 5 drops
+# `t.me`, 7 drops sixteen and 8 drops 217, among them real ad-id patterns
+# like `/72890-`. Each removal is reported. Bounded at 64
+min-rule-length = 3
+
+# Keep rules under the floor instead of dropping them (the same as 0 above)
+ignore-line-minimum = false
+
 # Comment line prefixes
 comments = !
 
 # Output warnings to file
 warning-output =
+
+# Write changes as a diff and modify nothing
+output-diff =
+
+# Path to the git binary (default: git in PATH)
+git-binary =
 
 # Additional files to ignore
 ignorefiles = .json,.backup,.bak,.swp,.gz
@@ -212,6 +236,27 @@ ignoredirs =
 
 # File extensions to process
 file-extensions = txt
+
+# Process every file, ignoring the ignorefiles and ignoredirs lists above
+disable-ignored = false
+
+# Only process these files and ignore all others (comma-separated).
+# Takes precedence over ignorefiles
+ignore-all-but =
+
+# Files to parse as AdGuard extended CSS (comma-separated). The per-file form
+# is `parse-adguard = true` under a [filename] section
+parse-adguard-files =
+
+# Parse AdGuard extended CSS (#$?#, #@$?#, $$, $@$) in every file
+parse-adguard = false
+
+# Add or update the checksum, and the 'Last modified' header, in named files
+# (comma-separated). These take FILE NAMES here, not true/false: a bare
+# `add-checksum = true` names a file called "true" and does nothing. Use a
+# [filename] section for the boolean form
+add-checksum =
+add-timestamp =
 
 # Create PR branch instead of committing
 create-pr =
@@ -240,6 +285,15 @@ fix-typos = false
 
 # Check typos in git additions
 fix-typos-on-add = false
+
+# Check git additions for rules that cannot work
+check-rules-on-add = false
+
+# Delete defective lines instead of reporting them (the advice is kept either way)
+remove-bad-rules = false
+
+# Delete an added line that is a bare word, not a domain
+remove-non-domain-on-add = false
 
 # Auto-fix without prompting
 auto-fix = false
@@ -295,6 +349,9 @@ commit-url-template =
 
 # Suppress most output (for CI)
 quiet = false
+
+# Suppress the directory listing only, keeping the rest of the reporting
+limited-quiet = false
 
 # Users allowed to push directly when create-pr is enabled (comma-separated, case-insensitive)
 direct-push-users =

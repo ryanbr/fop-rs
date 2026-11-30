@@ -7820,3 +7820,61 @@ fn test_the_rule_length_floor_is_settable_and_bounded() {
     entry.apply_to(&mut config);
     assert_eq!(config.min_rule_length, 6);
 }
+
+/// The documented config example has to be a config FOP accepts. A key
+/// misspelled in the README is worse than one left out: the reader copies it,
+/// the setting does nothing, and the only clue is the unrecognised-setting
+/// warning they have to notice. This reads the first `ini` block out of
+/// README.md and checks every key in it against the table, sections included.
+#[test]
+fn test_the_documented_config_example_uses_real_keys() {
+    let readme = include_str!("../README.md");
+    let mut in_block = false;
+    let mut keys: Vec<String> = Vec::new();
+    for line in readme.lines() {
+        if line.trim() == "```ini" {
+            in_block = true;
+            continue;
+        }
+        if in_block && line.trim() == "```" {
+            break;
+        }
+        if !in_block {
+            continue;
+        }
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with('[')
+        {
+            continue;
+        }
+        if let Some((key, _)) = line.split_once('=') {
+            keys.push(key.trim().to_string());
+        }
+    }
+
+    assert!(keys.len() > 40, "only found {} keys; the extraction is broken", keys.len());
+    let unknown: Vec<&String> = keys
+        .iter()
+        .filter(|k| !crate::KNOWN_CONFIG_KEYS.contains(&k.as_str()))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "README documents settings FOP does not read: {:?}",
+        unknown
+    );
+
+    // And the other direction, which a laxer version of this test missed:
+    // `min-rule-length` reached the flag table and the per-file list without
+    // reaching the example, and searching the whole file for the name found
+    // it anyway. The example is the canonical list, so every key belongs in
+    // it.
+    let undocumented: Vec<&&str> = crate::KNOWN_CONFIG_KEYS
+        .iter()
+        .filter(|k| !keys.iter().any(|d| d == *k))
+        .collect();
+    assert!(
+        undocumented.is_empty(),
+        "settings FOP reads that the documented example leaves out: {:?}",
+        undocumented
+    );
+}

@@ -31,6 +31,28 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   call that looked redundant and was not. The sort is told as well, so it stops
   advising that `add-checksum = true` be added to a file that already has it.
 
+- The documented config example covers every setting FOP reads. Eight were
+  missing -- `check-rules-on-add`, `remove-bad-rules`,
+  `remove-non-domain-on-add`, `disable-ignored`, `ignore-all-but`,
+  `localhost-files`, `limited-quiet` and `parse-adguard-files` -- seven of them
+  documented as command-line flags only, so a reader had no way to know they
+  belong in `.fopconfig` too, and the last not documented at all. A test now
+  reads the `ini` block out of README.md and checks each key against the table,
+  because a misspelling in the documentation is worse than an omission: it gets
+  copied, does nothing, and says so only through a warning the reader has to
+  notice.
+  
+  Nine more followed on a second look: `min-rule-length` and
+  `ignore-line-minimum`, the three conversion options, `add-checksum` and
+  `add-timestamp`, `git-binary` and `output-diff`. The first audit had searched
+  the whole file for each name and found `min-rule-length` in the flag table,
+  which answered "is it mentioned" rather than "is it where a reader would
+  look", so the test checks both directions now: a documented setting FOP does
+  not read, and a setting FOP reads that the example leaves out. The example
+  covers all 61. `add-checksum` and `add-timestamp` say outright that they take
+  file names globally and booleans only in a `[filename]` section, since a bare
+  `add-checksum = true` names a file called "true" and does nothing.
+
 - `--min-rule-length=N` and `min-rule-length` set how many characters a rule
   must have to be kept. The floor was hardcoded at 3 -- `##a`, `*/*` and `/a/`
   are all valid at that length -- and now it is a number, settable globally or
