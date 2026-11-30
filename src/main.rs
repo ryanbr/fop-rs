@@ -369,6 +369,8 @@ struct Args {
     fix_typos: bool,
     /// Keep rules under the three-character floor instead of dropping them
     ignore_line_minimum: bool,
+    /// Characters a rule must have to be kept; 3 unless asked otherwise.
+    min_rule_length: usize,
     /// Base branch for PR (default: auto-detect main/master)
     git_pr_branch: Option<String>,
     /// Include rule changes in PR body
@@ -538,6 +540,7 @@ fn sort_config_from(args: &Args) -> SortConfig<'_> {
         convert_trusted: args.convert_trusted,
         fix_typos: args.fix_typos,
         ignore_line_minimum: args.ignore_line_minimum,
+        min_rule_length: args.min_rule_length,
         quiet: args.quiet,
         limited_quiet: args.limited_quiet,
         no_color: args.no_color,
@@ -571,6 +574,7 @@ struct FileOverrides {
     ignore_dot_domains: Option<bool>,
     fix_typos: Option<bool>,
     ignore_line_minimum: Option<bool>,
+    min_rule_length: Option<usize>,
 }
 
 impl FileOverrides {
@@ -584,6 +588,7 @@ impl FileOverrides {
         if let Some(v) = self.ignore_dot_domains { config.ignore_dot_domains = v; }
         if let Some(v) = self.fix_typos { config.fix_typos = v; }
         if let Some(v) = self.ignore_line_minimum { config.ignore_line_minimum = v; }
+        if let Some(v) = self.min_rule_length { config.min_rule_length = v; }
         if let Some(v) = self.abp_convert { config.abp_convert = v; }
         if let Some(v) = self.adguard_convert { config.adguard_convert = v; }
         if let Some(v) = self.convert_trusted { config.convert_trusted = v; }
@@ -634,6 +639,21 @@ fn checksum_pass_wanted(
     !named.is_empty() || file_overrides.values().any(|o| o.add_checksum == Some(true))
 }
 
+/// The default number of characters a rule must have to be kept.
+pub(crate) const DEFAULT_RULE_FLOOR: usize = 3;
+
+/// Read a `min-rule-length` value, bounded.
+///
+/// Raising the floor removes rules, so the ceiling is there to stop a typo
+/// emptying a list: easylist loses `t.me` at 5, sixteen rules at 7 and 217 at
+/// 8, among them real ad-id patterns like `/72890-`. 64 is past anything a
+/// rule-length check could sensibly want. Zero is allowed and means no floor,
+/// the same as `ignore-line-minimum`. A value that is not a number at all is
+/// ignored, as `threads` is.
+pub(crate) fn clamp_rule_floor(value: &str) -> Option<usize> {
+    value.trim().parse::<usize>().ok().map(|n| n.min(64))
+}
+
 /// Every key `.fopconfig` understands outside a `[filename]` section.
 ///
 /// Here so a misspelling can be reported rather than ignored: a config is
@@ -643,7 +663,7 @@ fn checksum_pass_wanted(
 /// `test_the_known_config_keys_match_what_is_read`, which pulls the keys out
 /// of this file's own source and compares, so adding a setting without listing
 /// it here fails the suite.
-pub(crate) const KNOWN_CONFIG_KEYS: [&str; 60] = [
+pub(crate) const KNOWN_CONFIG_KEYS: [&str; 61] = [
     "abp-convert",
     "add-checksum",
     "add-timestamp",
@@ -683,6 +703,7 @@ pub(crate) const KNOWN_CONFIG_KEYS: [&str; 60] = [
     "localhost",
     "localhost-files",
     "no-color",
+    "min-rule-length",
     "no-combine-has-text",
     "no-commit",
     "no-drop-covered-domains",
@@ -727,6 +748,7 @@ fn apply_file_override(entry: &mut FileOverrides, key: &str, value: &str) -> boo
         "ignore-dot-domains" => entry.ignore_dot_domains = Some(b),
         "fix-typos" => entry.fix_typos = Some(b),
         "ignore-line-minimum" => entry.ignore_line_minimum = Some(b),
+        "min-rule-length" => entry.min_rule_length = clamp_rule_floor(value),
         _ => return false,
     }
     true
@@ -989,6 +1011,10 @@ impl Args {
             auto_banned_remove: parse_bool(&config, "auto-banned-remove", false),
             fix_typos: parse_bool(&config, "fix-typos", false),
             ignore_line_minimum: parse_bool(&config, "ignore-line-minimum", false),
+            min_rule_length: config
+                .get("min-rule-length")
+                .and_then(|v| clamp_rule_floor(v))
+                .unwrap_or(DEFAULT_RULE_FLOOR),
             fix_typos_on_add: parse_bool(&config, "fix-typos-on-add", false),
             check_rules_on_add: parse_bool(&config, "check-rules-on-add", false),
             // `check_rules_on_add` is forced on below when this is set: the
@@ -1208,6 +1234,11 @@ impl Args {
                 }
                 "--fix-typos" => args.fix_typos = true,
                 "--ignore-line-minimum" => args.ignore_line_minimum = true,
+                _ if arg.starts_with("--min-rule-length=") => {
+                    if let Some(n) = clamp_rule_floor(arg.trim_start_matches("--min-rule-length=")) {
+                        args.min_rule_length = n;
+                    }
+                }
                 "--fix-typos-on-add" => args.fix_typos_on_add = true,
                 "--check-rules-on-add" => args.check_rules_on_add = true,
                 // Removing implies checking: the flag is useless alone, and
@@ -1429,6 +1460,7 @@ impl Args {
         println!("        --remove-bad-rules    Delete defective lines instead of reporting them (advice is kept)");
         println!("        --remove-non-domain-on-add  Delete an added line that is a bare word, not a domain");
         println!("        --ignore-line-minimum  Keep rules under 3 chars instead of dropping them");
+        println!("        --min-rule-length=N  Characters a rule must have to be kept (default 3, 0 = no floor)");
         println!("        --auto-fix           Auto-fix typos without prompting");
         println!("        --threads=N         Worker threads (default: cores, capped at 8; overrides RAYON_NUM_THREADS)");
         println!("    -q, --quiet                Suppress most output (for CI)");
@@ -1596,6 +1628,7 @@ impl Args {
                 if let Some(v) = overrides.ignore_dot_domains { println!("    ignore-dot-domains = {}", v); }
                 if let Some(v) = overrides.fix_typos { println!("    fix-typos = {}", v); }
                 if let Some(v) = overrides.ignore_line_minimum { println!("    ignore-line-minimum = {}", v); }
+                println!("  min-rule-length = {}", self.min_rule_length);
             }
         }
 
@@ -2871,6 +2904,7 @@ fn process_location(
             backup: sort_config.backup,
             keep_empty_lines: sort_config.keep_empty_lines,
             ignore_dot_domains: sort_config.ignore_dot_domains,
+            min_rule_length: sort_config.min_rule_length,
             fix_typos,
             ignore_line_minimum: sort_config.ignore_line_minimum,
             abp_convert: sort_config.abp_convert,

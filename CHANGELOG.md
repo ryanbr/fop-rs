@@ -31,6 +31,19 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   call that looked redundant and was not. The sort is told as well, so it stops
   advising that `add-checksum = true` be added to a file that already has it.
 
+- `--min-rule-length=N` and `min-rule-length` set how many characters a rule
+  must have to be kept. The floor was hardcoded at 3 -- `##a`, `*/*` and `/a/`
+  are all valid at that length -- and now it is a number, settable globally or
+  under a `[filename]` section, with 0 meaning no floor, as
+  `--ignore-line-minimum` already asked for. The default is unchanged, so
+  nothing moves unless the number is.
+  
+  Raising it removes rules, each removal reported, and the cost climbs quickly:
+  over easylist's 201,258 rules a floor of 5 drops `t.me`, 6 drops `at.ua` and
+  `wp.pl` as well, 7 drops sixteen, and 8 drops 217 -- among them real ad-id
+  patterns like `/72890-`. Bounded at 64 so a mistyped value cannot empty a
+  list. A value that is not a whole number is ignored, as `threads` is.
+
 - A misspelled `.fopconfig` setting is reported instead of ignored. Every key
   FOP reads is listed in one table, and anything else in the file -- at the top
   level or in a `[filename]` section -- is named once after the config is read:

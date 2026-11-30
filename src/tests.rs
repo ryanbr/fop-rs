@@ -449,41 +449,41 @@ fn test_filter_tidy_cosmetic_dollar_not_option_separator() {
 #[test]
 fn test_malformed_rule_reason() {
     // Debris from a truncated selector — the case the check exists for.
-    assert_eq!(malformed_rule_reason("\"])", false), Some("invalid start"));
-    assert_eq!(malformed_rule_reason("])", false), Some("invalid start"));
-    assert_eq!(malformed_rule_reason("}]", false), Some("invalid start"));
-    assert_eq!(malformed_rule_reason(")foo", false), Some("invalid start"));
+    assert_eq!(malformed_rule_reason("\"])", 3), Some("invalid start"));
+    assert_eq!(malformed_rule_reason("])", 3), Some("invalid start"));
+    assert_eq!(malformed_rule_reason("}]", 3), Some("invalid start"));
+    assert_eq!(malformed_rule_reason(")foo", 3), Some("invalid start"));
 
     // Valid 3-character rules — these were deleted by the old 4-char floor.
-    assert_eq!(malformed_rule_reason("##a", false), None);
-    assert_eq!(malformed_rule_reason("*/*", false), None);
-    assert_eq!(malformed_rule_reason("/a/", false), None);
+    assert_eq!(malformed_rule_reason("##a", 3), None);
+    assert_eq!(malformed_rule_reason("*/*", 3), None);
+    assert_eq!(malformed_rule_reason("/a/", 3), None);
 
     // Leading characters an allowlist kept missing (274 `_` rules, 15 `=`,
     // 8 `%` and 2 `^` across the local lists) must survive.
-    assert_eq!(malformed_rule_reason("_ad_banner", false), None);
-    assert_eq!(malformed_rule_reason("%2Fads", false), None);
-    assert_eq!(malformed_rule_reason("^tracker^", false), None);
-    assert_eq!(malformed_rule_reason("=ad_id", false), None);
-    assert_eq!(malformed_rule_reason("||example.com^", false), None);
-    assert_eq!(malformed_rule_reason("##.ad", false), None);
+    assert_eq!(malformed_rule_reason("_ad_banner", 3), None);
+    assert_eq!(malformed_rule_reason("%2Fads", 3), None);
+    assert_eq!(malformed_rule_reason("^tracker^", 3), None);
+    assert_eq!(malformed_rule_reason("=ad_id", 3), None);
+    assert_eq!(malformed_rule_reason("||example.com^", 3), None);
+    assert_eq!(malformed_rule_reason("##.ad", 3), None);
 
     // Genuinely too short.
-    assert_eq!(malformed_rule_reason("ab", false), Some("too short"));
-    assert_eq!(malformed_rule_reason("#", false), Some("too short"));
+    assert_eq!(malformed_rule_reason("ab", 3), Some("too short"));
+    assert_eq!(malformed_rule_reason("#", 3), Some("too short"));
     // Total on empty input: the call site guarantees non-empty, but the
     // helper must not index into an empty slice regardless.
-    assert_eq!(malformed_rule_reason("", false), Some("too short"));
+    assert_eq!(malformed_rule_reason("", 3), Some("too short"));
 
     // Length is counted in characters, not bytes. A lone 3-byte character is
     // one character and is not a rule; a byte floor would have kept it.
-    assert_eq!(malformed_rule_reason("\u{65e5}", false), Some("too short"));
-    assert_eq!(malformed_rule_reason("\u{65e5}\u{672c}", false), Some("too short"));
-    assert_eq!(malformed_rule_reason("\u{65e5}\u{672c}\u{8a9e}", false), None);
+    assert_eq!(malformed_rule_reason("\u{65e5}", 3), Some("too short"));
+    assert_eq!(malformed_rule_reason("\u{65e5}\u{672c}", 3), Some("too short"));
+    assert_eq!(malformed_rule_reason("\u{65e5}\u{672c}\u{8a9e}", 3), None);
     // A stray UTF-8 BOM is 3 bytes but one character — not a rule.
-    assert_eq!(malformed_rule_reason("\u{feff}", false), Some("too short"));
+    assert_eq!(malformed_rule_reason("\u{feff}", 3), Some("too short"));
     // 4-byte characters count as one too.
-    assert_eq!(malformed_rule_reason("\u{1f600}", false), Some("too short"));
+    assert_eq!(malformed_rule_reason("\u{1f600}", 3), Some("too short"));
 }
 
 #[test]
@@ -2152,19 +2152,19 @@ fn test_ignore_line_minimum_keeps_short_rules() {
     use crate::fop_sort::malformed_rule_reason as f;
     // Default: one- and two-character rules are dropped as malformed.
     for short in ["#", "ab", "*", "/a", ""] {
-        assert_eq!(f(short, false), Some("too short"), "{:?}", short);
-        assert_eq!(f(short, true), None, "{:?} should survive the flag", short);
+        assert_eq!(f(short, 3), Some("too short"), "{:?}", short);
+        assert_eq!(f(short, 0), None, "{:?} should survive the flag", short);
     }
     // The flag only lifts the length floor -- debris is still debris, however
     // long, so a truncated selector tail is dropped either way.
     for debris in ["\"])", "])", "}]", ")foo"] {
-        assert_eq!(f(debris, false), Some("invalid start"), "{:?}", debris);
-        assert_eq!(f(debris, true), Some("invalid start"), "{:?}", debris);
+        assert_eq!(f(debris, 3), Some("invalid start"), "{:?}", debris);
+        assert_eq!(f(debris, 0), Some("invalid start"), "{:?}", debris);
     }
     // Three characters is already valid, so the flag changes nothing there.
     for ok in ["##a", "*/*", "/a/", "||example.com^"] {
-        assert_eq!(f(ok, false), None);
-        assert_eq!(f(ok, true), None);
+        assert_eq!(f(ok, 3), None);
+        assert_eq!(f(ok, 0), None);
     }
 }
 
@@ -3542,6 +3542,7 @@ fn test_sort_config(comment_chars: &[String]) -> crate::fop_sort::SortConfig<'_>
         ignore_dot_domains: false,
         fix_typos: false,
         ignore_line_minimum: false,
+        min_rule_length: crate::DEFAULT_RULE_FLOOR,
         quiet: true,
         limited_quiet: false,
         no_color: true,
@@ -7765,4 +7766,57 @@ fn test_named_file_options_are_resolved_per_file() {
     // matches nothing -- the shape that silently did nothing for checksums.
     let boolish = vec!["true".to_string()];
     assert!(!file_named(Path::new("/lists/EasyListHebrew.txt"), &boolish));
+}
+
+/// The rule-length floor is a number now, not a hardcoded 3, and raising it
+/// removes rules: easylist loses `t.me` at 5, sixteen rules at 7 and 217 at 8,
+/// among them real ad-id patterns like `/72890-`. So the default stays 3 and
+/// the ceiling stops a typo emptying a list.
+#[test]
+fn test_the_rule_length_floor_is_settable_and_bounded() {
+    use crate::clamp_rule_floor as clamp;
+    use crate::fop_sort::malformed_rule_reason as reason;
+
+    // The three-character rules that made 3 the floor rather than 4.
+    for ok in ["##a", "*/*", "/a/"] {
+        assert_eq!(reason(ok, 3), None, "{}", ok);
+        assert_eq!(reason(ok, 4), Some("too short"), "{} survived a floor of 4", ok);
+    }
+    // Real short rules from easylist, and where each one falls.
+    assert_eq!(reason("t.me", 4), None);
+    assert_eq!(reason("t.me", 5), Some("too short"));
+    assert_eq!(reason("at.ua", 5), None);
+    assert_eq!(reason("at.ua", 6), Some("too short"));
+
+    // Zero is no floor, which is what `ignore-line-minimum` asks for.
+    for short in ["#", "ab", ""] {
+        assert_eq!(reason(short, 0), None, "{:?}", short);
+        assert_eq!(reason(short, 3), Some("too short"), "{:?}", short);
+    }
+    // Debris is debris at any floor, including none.
+    for debris in ["\"])", "])", "}]", ")foo"] {
+        assert_eq!(reason(debris, 0), Some("invalid start"), "{}", debris);
+        assert_eq!(reason(debris, 64), Some("invalid start"), "{}", debris);
+    }
+    // Counted in characters: three CJK characters are a rule, two are not.
+    assert_eq!(reason("\u{65e5}\u{672c}", 3), Some("too short"));
+    assert_eq!(reason("\u{65e5}\u{672c}\u{8a9e}", 3), None);
+
+    // Values: bounded above, zero allowed, nonsense ignored like `threads`.
+    assert_eq!(clamp("5"), Some(5));
+    assert_eq!(clamp(" 4 "), Some(4));
+    assert_eq!(clamp("0"), Some(0));
+    assert_eq!(clamp("999"), Some(64), "an unbounded floor would empty a list");
+    assert_eq!(clamp("abc"), None);
+    assert_eq!(clamp(""), None);
+    assert_eq!(clamp("-1"), None);
+
+    // And a `[filename]` section can set it for one list alone.
+    let mut entry = crate::FileOverrides::default();
+    assert!(crate::apply_file_override(&mut entry, "min-rule-length", "6"));
+    assert_eq!(entry.min_rule_length, Some(6));
+    let chars = vec!["!".to_string()];
+    let mut config = test_sort_config(&chars);
+    entry.apply_to(&mut config);
+    assert_eq!(config.min_rule_length, 6);
 }

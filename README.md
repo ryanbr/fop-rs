@@ -114,6 +114,7 @@ fop -n ~/easylist ~/easyprivacy ~/fanboy-addon
 | `--check-rules-on-add` | Check git additions for rules that cannot work (empty selector, unbalanced brackets, malformed domain list, unknown or empty option, bare hostname, missing `||` anchor), and prompt before committing; with `--ci` it audits the committed diff and exits 1 on a defect |
 | `--remove-bad-rules` | Delete defective lines instead of prompting, then commit what is left. Advice (a bare hostname, an unanchored host) is reported but kept, since it is legal syntax (implies `--check-rules-on-add`) |
 | `--ignore-line-minimum` | Keep rules shorter than 3 characters instead of dropping them as malformed |
+| `--min-rule-length=N` | Characters a rule must have to be kept: 3 by default, 0 for no floor. Raising it removes rules |
 | `--auto-fix` | Auto-fix typos without prompting (use with --fix-typos-on-add) |
 | `--only-sort-changed` | Only process files changed according to git |
 | `--check-banned-list=FILE` | Check for banned domains in git additions |
@@ -327,7 +328,7 @@ add-checksum = true
 add-timestamp = true
 ```
 
-Supported per-file options: `no-sort`, `alt-sort`, `parse-adguard`, `localhost`, `add-checksum`, `add-timestamp`, `no-ubo-convert`, `abp-convert`, `adguard-convert`, `convert-trusted`, `keep-empty-lines`, `ignore-dot-domains`, `fix-typos`, `ignore-line-minimum`, `no-drop-covered-domains`, `no-combine-has-text`, `sort-by-domain`.
+Supported per-file options: `min-rule-length`, `no-sort`, `alt-sort`, `parse-adguard`, `localhost`, `add-checksum`, `add-timestamp`, `no-ubo-convert`, `abp-convert`, `adguard-convert`, `convert-trusted`, `keep-empty-lines`, `ignore-dot-domains`, `fix-typos`, `ignore-line-minimum`, `no-drop-covered-domains`, `no-combine-has-text`, `sort-by-domain`.
 
 ### Commit Message URL Masking
 

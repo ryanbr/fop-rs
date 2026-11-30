@@ -394,6 +394,11 @@ pub struct SortConfig<'a> {
     /// Keep rules shorter than the three-character floor instead of dropping
     /// them as malformed
     pub ignore_line_minimum: bool,
+    /// Characters a rule must have to be kept. 3 by default -- `##a`, `*/*`
+    /// and `/a/` are all valid at that length -- and raising it removes rules,
+    /// so the number is the caller's to choose. `ignore_line_minimum` waives
+    /// it entirely.
+    pub min_rule_length: usize,
     pub quiet: bool,
     /// `--limited-quiet`, which keeps the run's own reporting but silences
     /// the advisory notices. Held here so the sort can respect it, as the
@@ -2739,20 +2744,27 @@ pub(crate) fn write_file_no_follow(path: &Path, contents: &[u8]) -> io::Result<(
 /// closed, so match that instead. Catches only debris that leads with it:
 /// broader malformed-rule detection needs a parser, not a character check.
 #[inline]
-pub fn malformed_rule_reason(line: &str, ignore_minimum: bool) -> Option<&'static str> {
+pub fn malformed_rule_reason(line: &str, min_chars: usize) -> Option<&'static str> {
     match line.as_bytes().first() {
         // Debris from a truncated selector, e.g. the tail of `[href="x"])`.
         Some(b'"' | b')' | b']' | b'}') => Some("invalid start"),
-        // An author who deliberately wrote a one- or two-character rule keeps
-        // it under `ignore_minimum`; the debris check above still applies.
-        _ if ignore_minimum => None,
+        // Zero is no floor at all, which is what `ignore-line-minimum` asks
+        // for: an author who deliberately wrote a one- or two-character rule
+        // keeps it, while the debris check above still applies. It needs no
+        // arm of its own -- `take(0).count() < 0` is already false for every
+        // line -- and an arm that cannot change the answer is one a reader has
+        // to verify for nothing.
+        //
         // `##a` (hide every <a>), `*/*` and `/a/` are all valid three-character
-        // rules, so the floor is 3 — not 4, which deleted them.
+        // rules, so the default floor is 3 — not 4, which deleted them.
+        // `min-rule-length` raises it, and raising it drops rules: easylist
+        // loses `t.me` at 5, sixteen rules at 7 and 217 at 8, among them real
+        // ad-id patterns like `/72890-`. Each removal is reported.
         //
         // Counted in characters, not bytes: a lone multi-byte character (or a
         // stray UTF-8 BOM, which is 3 bytes) is not a rule, and a byte floor
-        // would keep it. `take(3)` so a long line stops after three.
-        _ if line.chars().take(3).count() < 3 => Some("too short"),
+        // would keep it. `take` so a long line stops at the floor.
+        _ if line.chars().take(min_chars).count() < min_chars => Some("too short"),
         _ => None,
     }
 }
@@ -3090,7 +3102,8 @@ fn sort_pass(
             continue;
         }
 
-        if let Some(reason) = malformed_rule_reason(line, config.ignore_line_minimum) {
+        let floor = if config.ignore_line_minimum { 0 } else { config.min_rule_length };
+        if let Some(reason) = malformed_rule_reason(line, floor) {
             write_warning(&format!("Removed malformed rule ({}): {}", reason, line));
             continue;
         }
