@@ -549,21 +549,21 @@ fn test_remote_url_to_https_forms() {
 fn test_generate_pr_url_shares_the_normaliser() {
     use crate::fop_git::generate_pr_url as f;
     // A CI remote's token must not reach the printed "Create PR at:" line.
-    let url = f("https://x-access-token:SECRET@github.com/u/r.git", "main", "feat", None)
+    let url = f("https://x-access-token:SECRET@github.com/u/r.git", "main", "feat", None, None)
         .expect("github remote should yield a PR url");
     assert!(!url.contains("SECRET"), "token leaked into PR url: {}", url);
     assert_eq!(url, "https://github.com/u/r/compare/main...feat?expand=1");
     // Deploy-key and ssh:// remotes used to fall through to None.
     assert_eq!(
-        f("deploy@github.com:u/r.git", "main", "feat", None).as_deref(),
+        f("deploy@github.com:u/r.git", "main", "feat", None, None).as_deref(),
         Some("https://github.com/u/r/compare/main...feat?expand=1")
     );
     assert_eq!(
-        f("ssh://git@gitlab.com/u/r.git", "main", "feat", None).as_deref(),
+        f("ssh://git@gitlab.com/u/r.git", "main", "feat", None, None).as_deref(),
         Some("https://gitlab.com/u/r/-/merge_requests/new?merge_request[source_branch]=feat&merge_request[target_branch]=main")
     );
     // A scheme with no web equivalent still declines.
-    assert_eq!(f("git://host.example/u/r.git", "main", "feat", None), None);
+    assert_eq!(f("git://host.example/u/r.git", "main", "feat", None, None), None);
 }
 
 #[test]
@@ -6808,6 +6808,7 @@ fn test_a_pr_is_not_raised_for_an_empty_scope() {
     let empty: Vec<std::path::PathBuf> = Vec::new();
     let url = create_pull_request(
         &GIT, &repo.cmd(), "M: Update", "origin", &None, true, false, true, Some(&empty),
+        None,
     )
     .unwrap();
     assert!(url.is_none(), "a PR was opened for an empty scope");
@@ -6839,6 +6840,7 @@ fn test_a_pr_branch_carries_only_the_lists() {
     let scope = vec![std::path::PathBuf::from("list.txt")];
     create_pull_request(
         &GIT, &clone.cmd(), "M: Update", "origin", &None, true, false, true, Some(&scope),
+        None,
     )
     .unwrap();
 
@@ -7877,4 +7879,115 @@ fn test_the_documented_config_example_uses_real_keys() {
         "settings FOP reads that the documented example leaves out: {:?}",
         undocumented
     );
+}
+
+/// The PR link covers the forges FOP can name, and a template covers the rest.
+/// Before this, anything but GitHub or GitLab printed "create it manually" —
+/// including Codeberg, which runs Forgejo and takes GitHub's compare shape, and
+/// any self-hosted Gitea, a family `--commit-mask-exempt-hosts` already names
+/// in its own help text.
+#[test]
+fn test_the_pr_link_covers_more_than_two_forges() {
+    use crate::fop_git::{default_pr_url_template_for_base, generate_pr_url as f};
+
+    // Unchanged for the two that already worked, body and all.
+    assert_eq!(
+        f("git@github.com:u/r.git", "main", "feat", None, None).as_deref(),
+        Some("https://github.com/u/r/compare/main...feat?expand=1")
+    );
+    assert_eq!(
+        f("ssh://git@gitlab.com/u/r.git", "main", "feat", None, None).as_deref(),
+        Some("https://gitlab.com/u/r/-/merge_requests/new?merge_request[source_branch]=feat&merge_request[target_branch]=main")
+    );
+
+    // With a body too, which is the shape `pr-show-changes` produces and the
+    // part a template rewrite could most easily have altered.
+    assert_eq!(
+        f("git@github.com:u/r.git", "main", "feat", Some("a b&c"), None).as_deref(),
+        Some("https://github.com/u/r/compare/main...feat?expand=1&body=a%20b%26c")
+    );
+    assert_eq!(
+        f("ssh://git@gitlab.com/u/r.git", "main", "feat", Some("a b&c"), None).as_deref(),
+        Some("https://gitlab.com/u/r/-/merge_requests/new?merge_request[source_branch]=feat&merge_request[target_branch]=main&merge_request[description]=a%20b%26c")
+    );
+    // An empty body is no body: the parameter goes rather than being sent blank.
+    assert_eq!(
+        f("git@github.com:u/r.git", "main", "feat", Some(""), None).as_deref(),
+        Some("https://github.com/u/r/compare/main...feat?expand=1")
+    );
+
+    // Forgejo and Gitea take the compare form.
+    for remote in [
+        "git@codeberg.org:u/r.git",
+        "https://gitea.example.com/u/r.git",
+        "ssh://git@forgejo.example.org/u/r.git",
+    ] {
+        let url = f(remote, "main", "feat", None, None)
+            .unwrap_or_else(|| panic!("no PR url for {}", remote));
+        assert!(url.ends_with("/compare/main...feat"), "{} -> {}", remote, url);
+        assert!(!url.contains("expand=1"), "{} is not GitHub: {}", remote, url);
+    }
+
+    // A forge FOP cannot name still declines rather than guess.
+    assert_eq!(default_pr_url_template_for_base("https://git.example.com/u/r"), None);
+    assert_eq!(f("git@git.example.com:u/r.git", "main", "feat", None, None), None);
+
+    // And a template serves it, placeholders filled, body percent-encoded.
+    let tmpl = "{base}/pulls/new?from={pr_branch}&to={base_branch}&text={body}";
+    // With no body the parameter goes rather than being sent empty, whatever
+    // the template calls it -- the strip used to know only `&body=` and
+    // `&merge_request[description]=`, so a custom template kept its dangling
+    // `&text=`.
+    assert_eq!(
+        f("git@git.example.com:u/r.git", "main", "feat", None, Some(tmpl)).as_deref(),
+        Some("https://git.example.com/u/r/pulls/new?from=feat&to=main")
+    );
+    // The same when the body is the only parameter: the `?` goes with it.
+    assert_eq!(
+        f("git@git.example.com:u/r.git", "main", "feat", None, Some("{base}/x?text={body}")).as_deref(),
+        Some("https://git.example.com/u/r/x")
+    );
+    // A placeholder in the middle cannot be cleaned up this way, and is left
+    // as the author wrote it rather than guessed at.
+    assert_eq!(
+        f("git@git.example.com:u/r.git", "main", "feat", None, Some("{base}/x?text={body}&from={pr_branch}")).as_deref(),
+        Some("https://git.example.com/u/r/x?text=&from=feat")
+    );
+    // A value that merely ends in `=` is not an empty parameter, encoded or
+    // not: `?q=a=` keeps its value rather than losing the whole parameter.
+    assert_eq!(
+        f("git@git.example.com:u/r.git", "main", "feat", None, Some("{base}/x?q=a%3D")).as_deref(),
+        Some("https://git.example.com/u/r/x?q=a%3D")
+    );
+    assert_eq!(
+        f("git@git.example.com:u/r.git", "main", "feat", None, Some("{base}/x?q=a=")).as_deref(),
+        Some("https://git.example.com/u/r/x?q=a=")
+    );
+    // And a parameter with no value at all is not an empty one either.
+    assert_eq!(
+        f("git@git.example.com:u/r.git", "main", "feat", None, Some("{base}/x?flag")).as_deref(),
+        Some("https://git.example.com/u/r/x?flag")
+    );
+    let with_body = f("git@git.example.com:u/r.git", "main", "feat", Some("a b&c"), Some(tmpl)).unwrap();
+    assert!(with_body.ends_with("text=a%20b%26c"), "{}", with_body);
+
+    // An explicit template wins over a detected host.
+    let over = f("git@github.com:u/r.git", "main", "feat", None, Some("{base}/x/{pr_branch}")).unwrap();
+    assert_eq!(over, "https://github.com/u/r/x/feat");
+
+    // An empty template is no template, not an empty URL.
+    assert_eq!(
+        f("git@github.com:u/r.git", "main", "feat", None, Some("  ")).as_deref(),
+        Some("https://github.com/u/r/compare/main...feat?expand=1")
+    );
+
+    // The host decides, not the path: a repository called `github-mirror` on a
+    // private forge is not GitHub, and a compare URL aimed at the wrong forge
+    // is a link that 404s rather than one that declines.
+    assert_eq!(f("git@git.example.com:u/github-mirror.git", "main", "feat", None, None), None);
+    assert_eq!(default_pr_url_template_for_base("https://git.example.com/u/gitlab-copy"), None);
+
+    // A token in the remote must not reach the link, whichever path builds it.
+    let ci = f("https://x-access-token:SECRET@codeberg.org/u/r.git", "main", "feat", None, None).unwrap();
+    assert!(!ci.contains("SECRET"), "token leaked: {}", ci);
 }

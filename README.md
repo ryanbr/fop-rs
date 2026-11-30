@@ -132,6 +132,7 @@ fop -n ~/easylist ~/easyprivacy ~/fanboy-addon
 | `--no-commit-mask-bare` | Disable bare-hostname masking even when `.fopconfig` sets `commit-mask-bare` |
 | `--commit-mask-exempt-hosts=h1,h2` | Additional apex hosts exempt from masking (e.g. self-hosted Gitea/Forgejo/GitLab) |
 | `--commit-url-template=TMPL` | Override the `Commit successful:` URL template. Placeholders: `{base}`, `{sha}`. Auto-detects Bitbucket (`/commits/`); everything else defaults to `/commit/` |
+| `--pr-url-template=` | PR link template for an unrecognised forge ({base}, {base_branch}, {pr_branch}, {body}) |
 | `--ignore-config` | Ignore .fopconfig file, use only CLI args |
 | `--output` | Output changed files with --changed suffix (no overwrite) |
 | `--check-file[=FILE]` | Process a single file. With no file given, the whole location is checked, as a bare run does; `--check-file=` with an empty value is an error | 
@@ -266,6 +267,11 @@ pr-show-changes = false
 
 # Base branch for PR (default: auto-detect)
 git-pr-branch =
+
+# Template for the "Create PR at:" link, for a forge FOP cannot name from the
+# remote. Placeholders: {base}, {base_branch}, {pr_branch}, {body}.
+# GitHub, GitLab, Codeberg, Gitea and Forgejo are detected without this
+pr-url-template =
 
 # Convert trusted scriptlets to non-trusted when value is safe
 convert-trusted = false

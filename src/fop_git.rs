@@ -1035,8 +1035,85 @@ fn prompt_for_remote(remotes: &[String], no_color: bool) -> Option<String> {
     }
 }
 
+/// Substitute the placeholders in a PR URL template.
+///
+/// `{body}` is percent-encoded, the branch names are not: a branch may hold
+/// `/` and `#`, which a forge expects to see in the path of a compare URL.
+pub fn apply_pr_url_template(
+    template: &str,
+    base: &str,
+    base_branch: &str,
+    pr_branch: &str,
+    body: Option<&str>,
+) -> String {
+    let out = template
+        .replace("{base}", base)
+        .replace("{base_branch}", base_branch)
+        .replace("{pr_branch}", pr_branch);
+    match body {
+        Some(b) => out.replace("{body}", &urlencoding::encode(b)),
+        // A template that asks for a body but has none left behind gets the
+        // placeholder removed rather than printed.
+        None => out.replace("{body}", ""),
+    }
+}
+
+/// The PR form a host is known to use, or `None` when it cannot be guessed.
+///
+/// Gitea and Forgejo take GitHub's compare shape, which is what brings
+/// codeberg.org in; `--commit-mask-exempt-hosts` already names that family in
+/// its own help text, so FOP knew those users existed while handing them
+/// "create it manually" here.
+///
+/// Bitbucket is deliberately absent. Its form takes query parameters this has
+/// not verified, and a confidently wrong link is worse than none -- it is
+/// served by `--pr-url-template=` instead, with everything else detection
+/// cannot name: private GitLab, a forge on a custom domain, cgit.
+pub fn default_pr_url_template_for_base(base: &str) -> Option<&'static str> {
+    let host = base
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host.contains("gitlab") {
+        Some("{base}/-/merge_requests/new?merge_request[source_branch]={pr_branch}&merge_request[target_branch]={base_branch}&merge_request[description]={body}")
+    } else if host.contains("github") {
+        Some("{base}/compare/{base_branch}...{pr_branch}?expand=1&body={body}")
+    } else if host.contains("codeberg") || host.contains("gitea") || host.contains("forgejo") {
+        Some("{base}/compare/{base_branch}...{pr_branch}")
+    } else {
+        None
+    }
+}
+
+/// Drop a trailing `&name=` or `?name=` with nothing after it.
+///
+/// Named by shape rather than by name: this used to strip the two parameters
+/// the built-in templates use, so `--pr-url-template` with no body left a
+/// dangling `&text=` of its own. A placeholder in the middle of a template
+/// cannot be cleaned up this way and is left as the author wrote it.
+fn strip_trailing_empty_param(url: String) -> String {
+    if !url.ends_with('=') {
+        return url;
+    }
+    match url.rfind(['&', '?']) {
+        // The last segment has to be exactly `name=`: anything else ending in
+        // `=` is a value, not an empty parameter.
+        Some(i) if !url[i + 1..url.len() - 1].contains('=') => url[..i].to_string(),
+        _ => url,
+    }
+}
+
 /// Convert git remote URL to web URL and generate PR/MR link
-pub(crate) fn generate_pr_url(remote: &str, base_branch: &str, pr_branch: &str, body: Option<&str>) -> Option<String> {
+pub(crate) fn generate_pr_url(
+    remote: &str,
+    base_branch: &str,
+    pr_branch: &str,
+    body: Option<&str>,
+    template: Option<&str>,
+) -> Option<String> {
     // Share the one normaliser: this used to keep a weaker private copy that
     // passed an https remote through verbatim, so a CI remote's token was
     // printed in the "Create PR at:" line, and that only knew the `git@` scp
@@ -1046,24 +1123,21 @@ pub(crate) fn generate_pr_url(remote: &str, base_branch: &str, pr_branch: &str, 
         return None;
     }
     
-    // Detect platform and generate URL (only for known platforms)
-    if base_url.contains("gitlab") {
-        let mut url = format!("{}/-/merge_requests/new?merge_request[source_branch]={}&merge_request[target_branch]={}", 
-            base_url, pr_branch, base_branch);
-        if let Some(b) = body {
-            url.push_str(&format!("&merge_request[description]={}", urlencoding::encode(b)));
-        }
-        Some(url)
-    } else if base_url.contains("github") {
-        let mut url = format!("{}/compare/{}...{}?expand=1", 
-            base_url, base_branch, pr_branch);
-        if let Some(b) = body {
-            url.push_str(&format!("&body={}", urlencoding::encode(b)));
-        }
-        Some(url)
-    } else {
-        None
-    }
+    // An empty body is no body: `pr-show-changes` can produce one when nothing
+    // was rewritten, and the alternative is a link ending in a blank
+    // parameter.
+    let body = body.filter(|b| !b.is_empty());
+    // An explicit template wins; otherwise the host decides, and an unknown
+    // host still declines rather than guess.
+    let tmpl = match template {
+        Some(t) if !t.trim().is_empty() => t,
+        _ => default_pr_url_template_for_base(&base_url)?,
+    };
+    let url = apply_pr_url_template(tmpl, &base_url, base_branch, pr_branch, body);
+    // The body placeholder is dropped when there is nothing to put in it, so
+    // the parameter it sat in goes too rather than being sent empty.
+    let url = if body.is_none() { strip_trailing_empty_param(url) } else { url };
+    Some(url)
 }
 
 /// Switch to a branch
@@ -1342,6 +1416,7 @@ pub fn create_pull_request(
     show_changes: bool,
     no_color: bool,
     commit_paths: Option<&[PathBuf]>,
+    pr_url_template: Option<&str>,
 ) -> io::Result<Option<String>> {
     // Nothing FOP manages has changed, so there is no PR to raise. Checked
     // before the branch is created, and before `git commit -- ` with an empty
@@ -1437,7 +1512,9 @@ pub fn create_pull_request(
 
     // Generate PR URL
     let pr_url = get_remote_url(base_cmd, remote)
-        .and_then(|remote| generate_pr_url(&remote, &base_branch, &pr_branch, pr_body.as_deref()));
+        .and_then(|remote| {
+            generate_pr_url(&remote, &base_branch, &pr_branch, pr_body.as_deref(), pr_url_template)
+        });
 
     if let Some(ref url) = pr_url {
         println!("\n{}", "Pull request branch pushed successfully!".green());

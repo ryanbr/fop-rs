@@ -429,6 +429,9 @@ struct Args {
     commit_mask_exempt_hosts: Vec<String>,
     /// Override the commit URL template (placeholders: {base}, {sha}). Default: {base}/commit/{sha}.
     commit_url_template: Option<String>,
+    /// Template for the "Create PR at:" link, for a forge detection cannot
+    /// name. Placeholders: {base}, {base_branch}, {pr_branch}, {body}.
+    pr_url_template: Option<String>,
     /// CI mode - exit with error code on failures
     ci: bool,
     /// Show applied configuration
@@ -663,7 +666,7 @@ pub(crate) fn clamp_rule_floor(value: &str) -> Option<usize> {
 /// `test_the_known_config_keys_match_what_is_read`, which pulls the keys out
 /// of this file's own source and compares, so adding a setting without listing
 /// it here fails the suite.
-pub(crate) const KNOWN_CONFIG_KEYS: [&str; 61] = [
+pub(crate) const KNOWN_CONFIG_KEYS: [&str; 62] = [
     "abp-convert",
     "add-checksum",
     "add-timestamp",
@@ -717,6 +720,7 @@ pub(crate) const KNOWN_CONFIG_KEYS: [&str; 61] = [
     "parse-adguard",
     "parse-adguard-files",
     "pr-show-changes",
+    "pr-url-template",
     "push-retries",
     "quiet",
     "rebase-on-fail",
@@ -1066,6 +1070,10 @@ impl Args {
                 .into_iter()
                 .map(|h| h.to_lowercase())
                 .collect(),
+            pr_url_template: config
+                .get("pr-url-template")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             commit_url_template: config.get("commit-url-template")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
@@ -1175,6 +1183,10 @@ impl Args {
                         .map(|h| h.trim().to_lowercase())
                         .filter(|h| !h.is_empty())
                         .collect();
+                }
+                _ if arg.starts_with("--pr-url-template=") => {
+                    let v = arg.trim_start_matches("--pr-url-template=").trim().to_string();
+                    args.pr_url_template = if v.is_empty() { None } else { Some(v) };
                 }
                 _ if arg.starts_with("--commit-url-template=") => {
                     let tmpl = arg.trim_start_matches("--commit-url-template=").trim();
@@ -1536,6 +1548,9 @@ impl Args {
         }
         if let Some(ref t) = self.commit_url_template {
             println!("  commit-url-template = {}", t);
+        }
+        if let Some(ref t) = self.pr_url_template {
+            println!("  pr-url-template = {}", t);
         }
         println!("  ci              = {}", self.ci);
         println!("  pr-show-changes = {}", self.pr_show_changes);
@@ -2752,6 +2767,7 @@ fn process_location(
     commit_mask_bare: bool,
     commit_mask_exempt_hosts: &[String],
     commit_url_template: Option<&str>,
+    pr_url_template: Option<&str>,
     ci: bool,
     quiet: bool,
     limited_quiet: bool,
@@ -3321,7 +3337,7 @@ fn process_location(
                     return Ok(());
                 }
                 
-                create_pull_request(repo, &base_cmd, &message, &remote, &base_branch, quiet, pr_show_changes, no_color, scope_now().as_deref())?;
+                create_pull_request(repo, &base_cmd, &message, &remote, &base_branch, quiet, pr_show_changes, no_color, scope_now().as_deref(), pr_url_template)?;
                 }
             } else {
 
@@ -4088,6 +4104,7 @@ fn main() {
                 args.commit_mask_bare,
                 &args.commit_mask_exempt_hosts,
                 args.commit_url_template.as_deref(),
+                args.pr_url_template.as_deref(),
                 args.ci,
                 args.quiet,
                 args.limited_quiet,

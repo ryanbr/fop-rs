@@ -2,6 +2,28 @@
 
 All notable changes to FOP (Filter Orderer and Preener) are documented in this file.
 
+## [Unreleased]
+
+- The "Create PR at:" link covers more than GitHub and GitLab. Codeberg, Gitea
+  and Forgejo take GitHub's compare shape, so they produce a working link now
+  instead of "create PR/MR manually in your git web interface" --
+  `--commit-mask-exempt-hosts` already names that family in its own help text,
+  so FOP knew those users existed while handing them nothing here.
+  
+  `--pr-url-template=` and `pr-url-template` serve the rest, as
+  `commit-url-template` already does for commit links: `{base}`,
+  `{base_branch}`, `{pr_branch}` and `{body}`, with the body percent-encoded
+  and an explicit template beating detection. Bitbucket is deliberately not
+  built in -- its form takes parameters this has not verified, and a
+  confidently wrong link is worse than none, so it is served by the template.
+  
+  The host decides, not the path: a repository called `github-mirror` on a
+  private forge is not GitHub. GitHub and GitLab links are unchanged, body and
+  all. An absent body takes its parameter with it, whatever the template calls
+  it, where that used to be hardcoded to the two names the built-in templates
+  use -- so a custom template kept a dangling `&text=`. A placeholder in the
+  middle of a template is left as written rather than guessed at.
+
 ## [6.3.0] - 2026-11-30
 
 - `--add-timestamp=` stamps the files it names and no others. It had become a
