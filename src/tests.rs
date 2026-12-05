@@ -8224,3 +8224,64 @@ fn test_a_duplicate_sha256_header_is_dropped() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The shape of the file around the SHA header, which the ABP side tests for
+/// its own: where the line lands, that CRLF files stay CRLF, that a hosts
+/// file keeps its `#`, that a list with no final newline does not gain one,
+/// and that an empty file is left alone rather than given a header.
+#[test]
+fn test_the_sha256_header_keeps_the_shape_of_the_file() {
+    use crate::fop_checksum::{add_sha256_checksum, is_sha256_line, verify_sha256, ChecksumResult};
+
+    let dir = std::env::temp_dir().join(format!("fop-checksum-shape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, body: &str| -> std::path::PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        p
+    };
+
+    // Directly under the `[Adblock Plus 2.0]` marker, where the ABP checksum
+    // goes, rather than at the end of the header block or the file.
+    let a = write("pos.txt", "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\n");
+    add_sha256_checksum(&a, false, true, true).unwrap();
+    let lines: Vec<String> = std::fs::read_to_string(&a)
+        .unwrap()
+        .lines()
+        .map(|l| l.to_string())
+        .collect();
+    assert_eq!(lines[0], "[Adblock Plus 2.0]");
+    assert!(is_sha256_line(&lines[1]), "header not on line 2: {:?}", lines);
+
+    // A CRLF file stays CRLF throughout, including the line written.
+    let crlf = write("crlf.txt", "[Adblock Plus 2.0]\r\n! Title: t\r\nb.com##.ad\r\n");
+    add_sha256_checksum(&crlf, false, true, true).unwrap();
+    let body = std::fs::read_to_string(&crlf).unwrap();
+    assert!(body.contains("\r\n! SHA256: "), "header is not CRLF: {:?}", body);
+    assert!(!body.contains("\n\n"), "a bare LF crept in: {:?}", body);
+
+    // A hosts-style list comments with `#`, so its header has to as well or
+    // the line is a rule as far as the consumer is concerned.
+    let hosts = write("hosts.txt", "# Title: hosts\n0.0.0.0 ads.example.com\n");
+    add_sha256_checksum(&hosts, true, true, true).unwrap();
+    let hbody = std::fs::read_to_string(&hosts).unwrap();
+    assert!(hbody.contains("# SHA256: "), "hosts header lost its `#`: {:?}", hbody);
+    assert!(!hbody.contains("! SHA256: "));
+
+    // No final newline in, none out.
+    let bare = write("bare.txt", "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad");
+    add_sha256_checksum(&bare, false, true, true).unwrap();
+    let bbody = std::fs::read_to_string(&bare).unwrap();
+    assert!(!bbody.ends_with('\n'), "gained a final newline: {:?}", bbody);
+    assert_eq!(verify_sha256(&bare).unwrap(), ChecksumResult::Valid);
+
+    // An empty file gets nothing: a header over no content describes nothing,
+    // and writing one would turn an empty list into a one-line list.
+    let empty = write("empty.txt", "");
+    assert_eq!(add_sha256_checksum(&empty, false, true, true).unwrap(), None);
+    assert_eq!(std::fs::read_to_string(&empty).unwrap(), "");
+    assert_eq!(verify_sha256(&empty).unwrap(), ChecksumResult::Missing);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
