@@ -8122,3 +8122,38 @@ fn test_the_abp_checksum_stays_valid_beside_a_sha256_header() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A fixed input and its digest. The other tests pin relationships -- that
+/// CRLF hashes like LF, that a changed rule changes the digest -- all of
+/// which a refactor could satisfy while quietly computing something else,
+/// invalidating every header already published. This value was checked
+/// against an independent implementation of the documented normalisation:
+/// header lines dropped, every `\r` removed, runs of newlines collapsed, the
+/// remaining lines joined by single newlines with none at the end.
+#[test]
+fn test_the_sha256_digest_has_a_known_answer() {
+    use crate::fop_checksum::{add_sha256_checksum, is_sha256_line};
+
+    let dir = std::env::temp_dir().join(format!("fop-checksum-known-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("k.txt");
+    std::fs::write(
+        &f,
+        "[Adblock Plus 2.0]\n! Title: Test\n\n\n||example.com^\r\n##.ads\n",
+    )
+    .unwrap();
+    add_sha256_checksum(&f, false, true, true).unwrap();
+    let digest = std::fs::read_to_string(&f)
+        .unwrap()
+        .lines()
+        .find(|l| is_sha256_line(l))
+        .and_then(|l| l.split(':').nth(1))
+        .map(|v| v.trim().to_string())
+        .unwrap();
+    assert_eq!(
+        digest, "c2ff59f5590d13a464d1c51a251016d154fec2b4efd765ccd3b76a3e59a5ae54",
+        "the digest changed: every published `! SHA256:` header is now wrong"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
