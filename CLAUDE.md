@@ -219,6 +219,8 @@ cp target/release/fop ~/easylist/fop-linux
 | `combine_has_text_rules()` | fop_sort.rs | Merge :has-text() rules |
 | `add_checksum()` | fop_checksum.rs | Calculate and insert ABP checksum |
 | `verify_checksum()` | fop_checksum.rs | Validate existing checksum |
+| `add_sha256_checksum()` | fop_checksum.rs | Insert/refresh the `! SHA256:` header (runs before `add_checksum`) |
+| `verify_sha256()` | fop_checksum.rs | Validate the `! SHA256:` header, where present |
 | `add_timestamp()` | fop_datestamp.rs | Update Last Modified header |
 
 ## Dependencies
@@ -230,6 +232,7 @@ cp target/release/fop ~/easylist/fop-linux
 - `rustyline` - Readline/history support
 - `base64` - ABP checksum encoding
 - `md5` - ABP checksum calculation
+- `hmac-sha256` - `! SHA256:` header (zero-dependency; `sha2` pulls in eight crates)
 - `similar` - Diff output generation
 - `urlencoding` - PR URL encoding
 

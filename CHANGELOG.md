@@ -4,6 +4,35 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
 
 ## [Unreleased]
 
+- `--add-sha256-checksum=FILES` writes a `! SHA256:` header beside the ABP
+  checksum, for tooling that wants a modern digest of a list. It is an
+  addition, not a replacement: the `! Checksum:` line stays MD5, because that
+  is what Adblock Plus validates, and the two are independent -- the flag
+  works with `--add-checksum=` or without it. `add-sha256-checksum` in
+  `.fopconfig`, globally or under a `[filename]` section.
+
+  The header is `! SHA256:` rather than the more obvious
+  `! Checksum-SHA256:`, and that is not cosmetic. Adblock Plus pulls a list's
+  checksum out with `^\s*!\s*checksum[\s\-:]+([\w\+/=]+)`, which matches
+  `! Checksum-SHA256:` too and takes `SHA256` as the checksum when that line
+  comes first -- failing an otherwise correct list. A header whose first word
+  is not `checksum` is invisible to that regex.
+
+  The SHA pass runs before the checksum pass for a related reason: the
+  reference validator strips only `checksum:` lines before hashing, so the
+  MD5 is computed over a file that still contains this header. Written the
+  other way round, the checksum describes the file as it was. One upshot is
+  that tampering with the SHA line already breaks the ABP checksum.
+
+- `--validate-checksum=` and `--validate-checksum-and-fix=` cover the new
+  header where a list carries one, and `and-fix` repairs it before the
+  checksum so both end up consistent in a single pass. A list without the
+  header is not failing anything, so it is passed over silently -- unlike a
+  missing ABP checksum, which is the whole point of asking. Neither mode adds
+  the header to a list that never had one; `--add-sha256-checksum` does that.
+  The case this catches is the one the ABP checksum cannot: a header left
+  stale while the MD5 was refreshed.
+
 - The "Create PR at:" link covers more than GitHub and GitLab. Codeberg, Gitea
   and Forgejo take GitHub's compare shape, so they produce a working link now
   instead of "create PR/MR manually in your git web interface" --

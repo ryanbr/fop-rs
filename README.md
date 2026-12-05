@@ -143,6 +143,7 @@ fop -n ~/easylist ~/easyprivacy ~/fanboy-addon
 | `--validate-checksum=FILES` | Validate checksum for specific files; exit 1 if any is wrong, missing, or unreadable |
 | `--validate-checksum-and-fix=FILES` | Validate and fix invalid checksums, and add one where a file has none |
 | `--add-checksum=FILES` | Add/update checksum for specific files (comma-separated). A file is left untouched when its checksum is already right, and comes out holding exactly one checksum line |
+| `--add-sha256-checksum=` | Add a `! SHA256:` header to named files (comma-separated), beside the MD5 ABP checksum |
 | `--add-timestamp` | Update timestamp in file header (Last Modified/Last Updated) |
 | `--config-file=` | Custom config file path |
 | `--show-config` | Show applied configuration and exit |
@@ -251,6 +252,13 @@ parse-adguard-files =
 
 # Parse AdGuard extended CSS (#$?#, #@$?#, $$, $@$) in every file
 parse-adguard = false
+
+# Add a `! SHA256:` header to named files (comma-separated), beside the ABP
+# checksum rather than instead of it -- the ABP line stays MD5, which is what
+# Adblock Plus validates. Written before the checksum, since the ABP digest
+# covers this line. Usable with or without add-checksum. The per-file form is
+# `add-sha256-checksum = true` under a [filename] section
+add-sha256-checksum =
 
 # Add or update the checksum, and the 'Last modified' header, in named files
 # (comma-separated). These take FILE NAMES here, not true/false: a bare
@@ -391,7 +399,7 @@ add-checksum = true
 add-timestamp = true
 ```
 
-Supported per-file options: `min-rule-length`, `no-sort`, `alt-sort`, `parse-adguard`, `localhost`, `add-checksum`, `add-timestamp`, `no-ubo-convert`, `abp-convert`, `adguard-convert`, `convert-trusted`, `keep-empty-lines`, `ignore-dot-domains`, `fix-typos`, `ignore-line-minimum`, `no-drop-covered-domains`, `no-combine-has-text`, `sort-by-domain`.
+Supported per-file options: `add-sha256-checksum`, `min-rule-length`, `no-sort`, `alt-sort`, `parse-adguard`, `localhost`, `add-checksum`, `add-timestamp`, `no-ubo-convert`, `abp-convert`, `adguard-convert`, `convert-trusted`, `keep-empty-lines`, `ignore-dot-domains`, `fix-typos`, `ignore-line-minimum`, `no-drop-covered-domains`, `no-combine-has-text`, `sort-by-domain`.
 
 ### Commit Message URL Masking
 

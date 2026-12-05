@@ -11,6 +11,60 @@ use owo_colors::OwoColorize;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use md5::Context;
 
+/// Whether the line carries the SHA-256 digest FOP writes beside the ABP one.
+///
+/// Deliberately not named `Checksum-SHA256`: Adblock Plus's reference
+/// validator extracts the list's checksum with
+/// `^\s*!\s*checksum[\s\-:]+([\w\+/=]+).*\n`, which matches
+/// `! Checksum-SHA256: ...` and would take `SHA256` as the list's checksum
+/// when that line comes first -- failing validation on an otherwise correct
+/// list. A header whose first word is not `checksum` is invisible to that
+/// regex.
+#[inline]
+pub(crate) fn is_sha256_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('!').or_else(|| trimmed.strip_prefix('#')) {
+        let rb = rest.trim_start().as_bytes();
+        rb.len() >= 7 && rb[..6].eq_ignore_ascii_case(b"sha256") && matches!(rb[6], b':' | b' ')
+    } else {
+        false
+    }
+}
+
+/// SHA-256 of the list's rules, hex, for a tool that wants a modern digest.
+///
+/// Normalised as the ABP checksum is -- carriage returns dropped, runs of
+/// newlines collapsed -- and computed over the file without either header
+/// line, so it describes the rules rather than the other digest. The ABP
+/// checksum, by contrast, is computed over the file *including* this line,
+/// because the reference validator's `normalize()` strips only
+/// `checksum\s*:` lines and would otherwise disagree. That is why this pass
+/// runs first and the MD5 pass after it.
+fn calculate_sha256(data: &str) -> String {
+    let mut hasher = hmac_sha256::Hash::new();
+    let mut prev_newline = false;
+    for line in data.split_inclusive('\n') {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        if is_checksum_line(bare) || is_sha256_line(bare) {
+            continue;
+        }
+        let without_cr: String = bare.chars().filter(|c| *c != '\r').collect();
+        if without_cr.is_empty() && prev_newline {
+            continue;
+        }
+        if prev_newline {
+            hasher.update(b"\n");
+        }
+        hasher.update(without_cr.as_bytes());
+        prev_newline = true;
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
 /// Check if line is a checksum line (case-insensitive)
 #[inline]
 pub(crate) fn is_checksum_line(line: &str) -> bool {
@@ -103,6 +157,35 @@ pub enum ChecksumResult {
     Missing,
 }
 
+/// Verify the `! SHA256:` header, where the list carries one.
+///
+/// Reported separately from the ABP checksum rather than folded into it: a
+/// list without the header is not wrong, it simply has nothing to check, and
+/// `Missing` has to mean that rather than a failure. Note that a tampered
+/// SHA256 line already fails the ABP checksum, since the MD5 covers this
+/// line -- this catches the other case, a header left stale while the MD5 was
+/// refreshed.
+pub fn verify_sha256(filename: &Path) -> io::Result<ChecksumResult> {
+    let content = fs::read_to_string(filename)?;
+    if content.is_empty() {
+        return Ok(ChecksumResult::Missing);
+    }
+    let found = content
+        .lines()
+        .find(|line| is_sha256_line(line))
+        .and_then(|line| line.split(':').nth(1))
+        .map(|v| v.trim().to_ascii_lowercase());
+    let Some(found) = found else {
+        return Ok(ChecksumResult::Missing);
+    };
+    let expected = calculate_sha256(&content);
+    if found == expected {
+        Ok(ChecksumResult::Valid)
+    } else {
+        Ok(ChecksumResult::Invalid { expected, found })
+    }
+}
+
 /// Verify checksum in a filter list file.
 /// Returns the verification result without modifying the file.
 pub fn verify_checksum(filename: &Path) -> io::Result<ChecksumResult> {
@@ -138,6 +221,71 @@ pub fn verify_checksum(filename: &Path) -> io::Result<ChecksumResult> {
 ///
 /// Returns `Ok(None)` if the file was unchanged (checksum already correct),
 /// or `Ok(Some(checksum))` with the written checksum if the file was modified.
+/// Write or refresh the `! SHA256:` header in a list.
+///
+/// Runs before `add_checksum` where both are asked for: the ABP checksum
+/// covers this line, so it has to be settled first or the MD5 goes stale the
+/// moment this one changes.
+pub fn add_sha256_checksum(
+    filename: &Path,
+    use_hash: bool,
+    quiet: bool,
+    no_color: bool,
+) -> io::Result<Option<String>> {
+    let content = fs::read_to_string(filename)?;
+    if content.is_empty() {
+        return Ok(None);
+    }
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let prefix = if use_hash { "#" } else { "!" };
+    let digest = calculate_sha256(&content);
+    let new_line = format!("{} SHA256: {}", prefix, digest);
+
+    let lines: Vec<&str> = content.lines().collect();
+    let existing = lines.iter().position(|l| is_sha256_line(l));
+    if let Some(idx) = existing {
+        if lines[idx] == new_line {
+            return Ok(None);
+        }
+    }
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    match existing {
+        Some(idx) => {
+            for (i, line) in lines.iter().enumerate() {
+                out.push(if i == idx { new_line.clone() } else { (*line).to_string() });
+            }
+        }
+        None => {
+            // After the first line, where the ABP checksum goes, so the two
+            // sit together under the `[Adblock Plus 2.0]` marker.
+            for (i, line) in lines.iter().enumerate() {
+                out.push((*line).to_string());
+                if i == 0 {
+                    out.push(new_line.clone());
+                }
+            }
+            if lines.is_empty() {
+                out.push(new_line.clone());
+            }
+        }
+    }
+    let mut text = out.join(line_ending);
+    if content.ends_with('\n') {
+        text.push_str(line_ending);
+    }
+    fs::write(filename, text)?;
+    if !quiet {
+        use owo_colors::OwoColorize;
+        if no_color {
+            println!("SHA256: {} {}", digest, filename.display());
+        } else {
+            println!("{} {} {}", "SHA256:".purple().bold(), digest.white().bold(), filename.display());
+        }
+    }
+    Ok(Some(digest))
+}
+
 pub fn add_checksum(filename: &Path, use_hash: bool, quiet: bool, no_color: bool) -> io::Result<Option<String>> {
     let content = fs::read_to_string(filename)?;
     if content.is_empty() {

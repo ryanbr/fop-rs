@@ -448,6 +448,8 @@ struct Args {
     add_timestamp: Vec<String>,
     /// Add/update checksum for specific files
     add_checksum: Vec<String>,
+    /// Files to carry a `! SHA256:` header beside the ABP checksum.
+    add_sha256_checksum: Vec<String>,
     /// Validate checksum for specific files
     validate_checksum: Vec<String>,
     /// Validate and fix checksum for specific files
@@ -514,6 +516,32 @@ fn validate_named_checksums(locations: &[PathBuf], named: &[String], quiet: bool
                     Err(e) => {
                         eprintln!("Error reading {}: {}", path.display(), e);
                         any_failed = true;
+                        continue;
+                    }
+                }
+                // And the SHA-256 header, where the list carries one. A list
+                // without it is not failing anything -- `Missing` here means
+                // there is nothing to check, unlike the ABP checksum, whose
+                // absence is the whole point of asking.
+                match fop_checksum::verify_sha256(path) {
+                    Ok(fop_checksum::ChecksumResult::Valid) => {
+                        if !quiet {
+                            println!("SHA256 OK: {}", path.display());
+                        }
+                    }
+                    Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
+                        eprintln!(
+                            "SHA256 FAILED: {} (expected {}, found {})",
+                            path.display(),
+                            expected,
+                            found
+                        );
+                        any_failed = true;
+                    }
+                    Ok(fop_checksum::ChecksumResult::Missing) => {}
+                    Err(e) => {
+                        eprintln!("Error reading {}: {}", path.display(), e);
+                        any_failed = true;
                     }
                 }
             }
@@ -565,6 +593,7 @@ struct FileOverrides {
     parse_adguard: Option<bool>,
     localhost: Option<bool>,
     add_checksum: Option<bool>,
+    add_sha256_checksum: Option<bool>,
     add_timestamp: Option<bool>,
     no_ubo_convert: Option<bool>,
     no_drop_covered_domains: Option<bool>,
@@ -666,9 +695,10 @@ pub(crate) fn clamp_rule_floor(value: &str) -> Option<usize> {
 /// `test_the_known_config_keys_match_what_is_read`, which pulls the keys out
 /// of this file's own source and compares, so adding a setting without listing
 /// it here fails the suite.
-pub(crate) const KNOWN_CONFIG_KEYS: [&str; 62] = [
+pub(crate) const KNOWN_CONFIG_KEYS: [&str; 63] = [
     "abp-convert",
     "add-checksum",
+    "add-sha256-checksum",
     "add-timestamp",
     "adguard-convert",
     "alt-sort",
@@ -740,6 +770,7 @@ fn apply_file_override(entry: &mut FileOverrides, key: &str, value: &str) -> boo
         "parse-adguard" => entry.parse_adguard = Some(b),
         "localhost" => entry.localhost = Some(b),
         "add-checksum" => entry.add_checksum = Some(b),
+        "add-sha256-checksum" => entry.add_sha256_checksum = Some(b),
         "add-timestamp" => entry.add_timestamp = Some(b),
         "no-ubo-convert" => entry.no_ubo_convert = Some(b),
         "no-drop-covered-domains" => entry.no_drop_covered_domains = Some(b),
@@ -1088,6 +1119,7 @@ impl Args {
             add_timestamp: parse_list(&config, "add-timestamp"),
             validate_checksum: Vec::new(),
             validate_checksum_and_fix: Vec::new(),
+            add_sha256_checksum: parse_list(&config, "add-sha256-checksum"),
             add_checksum: config.get("add-checksum")
                 .map(|s| s.split(',').map(|f| f.trim().to_string()).collect())
                 .unwrap_or_default(),
@@ -1269,6 +1301,14 @@ impl Args {
                     args.add_timestamp = arg.trim_start_matches("--add-timestamp=")
                         .split(',')
                         .map(|s| s.trim().to_string())
+                        .collect();
+                }
+                _ if arg.starts_with("--add-sha256-checksum=") => {
+                    args.add_sha256_checksum = arg
+                        .trim_start_matches("--add-sha256-checksum=")
+                        .split(',')
+                        .map(|f| f.trim().to_string())
+                        .filter(|f| !f.is_empty())
                         .collect();
                 }
                 _ if arg.starts_with("--add-checksum=") => {
@@ -1485,6 +1525,7 @@ impl Args {
         println!("        --add-timestamp        Update 'Last modified/updated' timestamp in header");
         println!("        --add-timestamp=FILES  Add/update timestamp for specific files (comma-separated)");
         println!("        --add-checksum=FILES   Add/update checksum for specific files (comma-separated)");
+        println!("        --add-sha256-checksum=FILES  Add a `! SHA256:` header beside the ABP checksum");
         println!("        --validate-checksum=FILES  Validate checksum for specific files (exit 1 on failure)");
         println!("        --validate-checksum-and-fix=FILES  Validate and fix invalid checksums");
         println!("        --benchmark[=N] Time the sort: 1 warm-up, then N runs (default 5); no files changed");
@@ -1631,6 +1672,7 @@ impl Args {
                 if let Some(v) = overrides.parse_adguard { println!("    parse-adguard = {}", v); }
                 if let Some(v) = overrides.localhost { println!("    localhost = {}", v); }
                 if let Some(v) = overrides.add_checksum { println!("    add-checksum = {}", v); }
+                if let Some(v) = overrides.add_sha256_checksum { println!("    add-sha256-checksum = {}", v); }
                 if let Some(v) = overrides.add_timestamp { println!("    add-timestamp = {}", v); }
                 if let Some(v) = overrides.no_ubo_convert { println!("    no-ubo-convert = {}", v); }
                 if let Some(v) = overrides.no_drop_covered_domains { println!("    no-drop-covered-domains = {}", v); }
@@ -2777,6 +2819,7 @@ fn process_location(
     history: &[String],
     git_binary: Option<&str>,
     add_checksum: &[String],
+    add_sha256_checksum: &[String],
     validate_checksum_and_fix: &[String],
     add_timestamp: &[String],
     localhost: bool,
@@ -3088,6 +3131,34 @@ fn process_location(
     // a fresh `! Last modified` and a checksum for the text before it -- which
     // fails validation, silently, in the published list. EasyListHebrew only
     // escaped it by calling `--add-checksum=` again afterwards.
+    // Before the ABP checksum below, and that order is not a preference: the
+    // reference validator's `normalize()` strips only `checksum:` lines, so
+    // the MD5 is computed over a file that still contains this header. Write
+    // it afterwards and the MD5 describes the text before it.
+    let sha256_wanted = !add_sha256_checksum.is_empty()
+        || file_overrides.values().any(|o| o.add_sha256_checksum == Some(true));
+    if !sort_config.dry_run && sha256_wanted {
+        for entry in &entries {
+            if entry_is_file(entry, &root) {
+                let path = entry.path();
+                let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                let wanted = file_overrides
+                    .get(filename)
+                    .and_then(|o| o.add_sha256_checksum)
+                    == Some(true)
+                    || file_named(path, add_sha256_checksum);
+                if wanted {
+                    let is_localhost = is_localhost_file(path, localhost, localhost_files);
+                    if let Err(e) =
+                        fop_checksum::add_sha256_checksum(path, is_localhost, quiet, no_color)
+                    {
+                        eprintln!("Error adding SHA256 to {}: {}", path.display(), e);
+                    }
+                }
+            }
+        }
+    }
+
     if !sort_config.dry_run && checksum_pass_wanted(add_checksum, file_overrides) {
         for entry in &entries {
             if entry_is_file(entry, &root) {
@@ -3129,6 +3200,33 @@ fn process_location(
                 if validate_checksum_and_fix.iter().any(|f| filename == f.as_str())
                     || validate_checksum_and_fix.iter().any(|f| path.ends_with(f.as_str()))
                 {
+                    // The SHA header first: rewriting it changes content the
+                    // ABP checksum covers, so fixing it afterwards would leave
+                    // the MD5 describing the file as it was. Done in this
+                    // order, the check below sees the repaired file and fixes
+                    // the MD5 in the same pass.
+                    match fop_checksum::verify_sha256(path) {
+                        Ok(fop_checksum::ChecksumResult::Valid) => {
+                            if !quiet {
+                                println!("SHA256 OK: {}", path.display());
+                            }
+                        }
+                        Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
+                            if !quiet {
+                                eprintln!("SHA256 INVALID: {} (expected {}, found {}) - fixing...",
+                                    path.display(), expected, found);
+                            }
+                            let is_localhost = is_localhost_file(path, localhost, localhost_files);
+                            if let Err(e) = fop_checksum::add_sha256_checksum(path, is_localhost, quiet, no_color) {
+                                eprintln!("Error fixing SHA256 for {}: {}", path.display(), e);
+                            }
+                        }
+                        // A list without the header is not broken, and this
+                        // repairs what is there rather than adding headers
+                        // nobody asked for -- `--add-sha256-checksum` does that.
+                        Ok(fop_checksum::ChecksumResult::Missing) => {}
+                        Err(e) => eprintln!("Error reading {}: {}", path.display(), e),
+                    }
                     match fop_checksum::verify_checksum(path) {
                         Ok(fop_checksum::ChecksumResult::Valid) => {
                             if !quiet {
@@ -3937,6 +4035,15 @@ fn main() {
         // the mode a list is usually checked one file at a time in.
         report_line_endings(args.quiet, args.no_color, check_file_config.dry_run);
 
+        // The SHA-256 header, before the checksum below for the same reason the
+        // directory pass does it in that order: the ABP digest covers this line.
+        if !check_file_config.dry_run && !args.add_sha256_checksum.is_empty() && file_named(file_path, &args.add_sha256_checksum) {
+            let is_localhost = is_localhost_file(file_path, args.localhost, &args.localhost_files);
+            if let Err(e) = fop_checksum::add_sha256_checksum(file_path, is_localhost, args.quiet, args.no_color) {
+                eprintln!("Error adding SHA256 to {}: {}", file_path.display(), e);
+            }
+        }
+
         // Add checksum if requested (not in a dry run)
         if !check_file_config.dry_run && !args.add_checksum.is_empty() {
             let filename = file_path.file_name()
@@ -4114,6 +4221,7 @@ fn main() {
                 &args.history,
                 args.git_binary.as_deref(),
                 &args.add_checksum,
+                &args.add_sha256_checksum,
                 &args.validate_checksum_and_fix,
                 &args.add_timestamp,
                 args.localhost,

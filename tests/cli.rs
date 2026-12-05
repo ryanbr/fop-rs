@@ -116,3 +116,76 @@ fn a_file_section_alone_produces_a_valid_checksum() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The order the passes run in, which the unit tests cannot reach: they pin
+/// that writing the SHA header after the checksum invalidates it, but nothing
+/// stops the two passes in `main.rs` being reordered. One real run with both
+/// flags has to leave both headers valid.
+#[test]
+fn both_checksum_headers_are_valid_after_one_run() {
+    let dir = scratch("sha256-order");
+    std::fs::write(
+        dir.join("l.txt"),
+        "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\na.com##.ad\n",
+    )
+    .unwrap();
+
+    let run = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--add-sha256-checksum=l.txt")
+        .arg("--add-checksum=l.txt")
+        .arg(".")
+        .output()
+        .expect("failed to run fop");
+    assert!(run.status.success());
+
+    let body = std::fs::read_to_string(dir.join("l.txt")).unwrap();
+    assert!(body.contains("! SHA256: "), "no SHA256 header: {}", body);
+    assert!(body.contains("! Checksum: "), "no checksum: {}", body);
+
+    // Both, in one run, with no second invocation to settle them.
+    let check = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--validate-checksum=l.txt")
+        .output()
+        .expect("failed to run fop");
+    let log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(check.status.success(), "did not validate: {}", log);
+    assert!(log.contains("Checksum OK"), "checksum not reported: {}", log);
+    assert!(log.contains("SHA256 OK"), "SHA256 not reported: {}", log);
+
+    // A changed rule leaves both stale; and-fix repairs both in one pass.
+    std::fs::write(
+        dir.join("l.txt"),
+        format!("{}c.com##.ad\n", body),
+    )
+    .unwrap();
+    let fixed = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--validate-checksum-and-fix=l.txt")
+        .arg(".")
+        .output()
+        .expect("failed to run fop");
+    assert!(fixed.status.success());
+    let after = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--validate-checksum=l.txt")
+        .output()
+        .expect("failed to run fop");
+    assert!(
+        after.status.success(),
+        "and-fix left the file invalid: {}{}",
+        String::from_utf8_lossy(&after.stdout),
+        String::from_utf8_lossy(&after.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

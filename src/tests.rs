@@ -7991,3 +7991,134 @@ fn test_the_pr_link_covers_more_than_two_forges() {
     let ci = f("https://x-access-token:SECRET@codeberg.org/u/r.git", "main", "feat", None, None).unwrap();
     assert!(!ci.contains("SECRET"), "token leaked: {}", ci);
 }
+
+/// The SHA-256 header sits beside the ABP checksum rather than replacing it,
+/// and the two must not disturb each other. The ABP line stays MD5 because
+/// that is what Adblock Plus validates; this one is for tooling that wants a
+/// modern digest of the same rules.
+#[test]
+fn test_the_sha256_header_is_written_and_verified() {
+    use crate::fop_checksum::{add_sha256_checksum, verify_sha256, ChecksumResult};
+
+    let dir = std::env::temp_dir().join(format!("fop-checksum-sha256-hdr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, body: &str| -> std::path::PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        p
+    };
+    let digest_of = |p: &std::path::Path| -> String {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .find(|l| crate::fop_checksum::is_sha256_line(l))
+            .and_then(|l| l.split(':').nth(1))
+            .map(|v| v.trim().to_string())
+            .expect("no SHA256 header written")
+    };
+
+    // Written, then verifiable.
+    let a = write("a.txt", "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\n");
+    assert!(add_sha256_checksum(&a, false, true, true).unwrap().is_some());
+    assert_eq!(verify_sha256(&a).unwrap(), ChecksumResult::Valid);
+    assert!(std::fs::read_to_string(&a).unwrap().contains("! SHA256: "));
+
+    // Writing again changes nothing, so a settled list stays settled.
+    assert_eq!(add_sha256_checksum(&a, false, true, true).unwrap(), None);
+    assert_eq!(verify_sha256(&a).unwrap(), ChecksumResult::Valid);
+
+    // Normalised as the ABP checksum is: carriage returns dropped and runs of
+    // newlines collapsed, so the same rules hash the same however the file was
+    // written.
+    let crlf = write("crlf.txt", "[Adblock Plus 2.0]\r\n! Title: t\r\nb.com##.ad\r\n");
+    let blanks = write("blanks.txt", "[Adblock Plus 2.0]\n\n\n! Title: t\n\nb.com##.ad\n");
+    add_sha256_checksum(&crlf, false, true, true).unwrap();
+    add_sha256_checksum(&blanks, false, true, true).unwrap();
+    assert_eq!(digest_of(&a), digest_of(&crlf), "line endings changed the digest");
+    assert_eq!(digest_of(&a), digest_of(&blanks), "blank lines changed the digest");
+
+    // A carriage return inside a line, which trimming the line ending does
+    // not reach -- the canonical normalisation drops every \r, not just the
+    // ones at the end.
+    let embedded = write("embedded.txt", "[Adblock Plus 2.0]\n! Title: t\nb.com\r##.ad\n");
+    let clean = write("clean.txt", "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\n");
+    add_sha256_checksum(&embedded, false, true, true).unwrap();
+    add_sha256_checksum(&clean, false, true, true).unwrap();
+    assert_eq!(
+        digest_of(&embedded),
+        digest_of(&clean),
+        "an embedded carriage return changed the digest"
+    );
+
+    // Content is what it describes, so a changed rule changes it.
+    let b = write("b.txt", "[Adblock Plus 2.0]\n! Title: t\nother.com##.ad\n");
+    add_sha256_checksum(&b, false, true, true).unwrap();
+    assert_ne!(digest_of(&a), digest_of(&b));
+
+    // A stale header is reported rather than ignored -- the case the ABP
+    // checksum cannot catch, since a tampered SHA line already breaks the MD5.
+    let stale = std::fs::read_to_string(&a).unwrap().replace("! SHA256: ", "! SHA256: 0");
+    std::fs::write(&a, stale).unwrap();
+    assert!(matches!(verify_sha256(&a).unwrap(), ChecksumResult::Invalid { .. }));
+
+    // A list without the header has nothing to check, which is not a failure.
+    let plain = write("plain.txt", "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\n");
+    assert_eq!(verify_sha256(&plain).unwrap(), ChecksumResult::Missing);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The header is `! SHA256:` and not `! Checksum-SHA256:` for a specific
+/// reason: Adblock Plus extracts a list's checksum with
+/// `^\s*!\s*checksum[\s\-:]+([\w\+/=]+)`, which matches the latter and would
+/// take `SHA256` as the checksum when that line comes first, failing an
+/// otherwise correct list.
+#[test]
+fn test_the_sha256_header_is_invisible_to_the_abp_checksum_regex() {
+    use crate::fop_checksum::{is_checksum_line, is_sha256_line};
+
+    assert!(is_sha256_line("! SHA256: abc"));
+    assert!(is_sha256_line("# sha256: abc"));
+    assert!(!is_checksum_line("! SHA256: abc"), "ABP would read this as its checksum");
+
+    // The name that would have been mistaken for the list's checksum.
+    assert!(is_checksum_line("! Checksum-SHA256: abc"));
+    assert!(!is_sha256_line("! Checksum-SHA256: abc"));
+
+    // Neither matches a comment that merely starts the same way.
+    assert!(!is_sha256_line("! SHA256SUMS are elsewhere"));
+    assert!(!is_sha256_line("! Note about sha256"));
+}
+
+/// Both headers together: the ABP checksum covers the SHA line, so the SHA
+/// has to be written first. Written the other way round the MD5 describes the
+/// file as it was, which is why the passes run in that order.
+#[test]
+fn test_the_abp_checksum_stays_valid_beside_a_sha256_header() {
+    use crate::fop_checksum::{add_checksum, add_sha256_checksum, verify_checksum, ChecksumResult};
+
+    let dir = std::env::temp_dir().join(format!("fop-checksum-both-hdr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // SHA first, then the checksum: both valid.
+    let right = dir.join("right.txt");
+    std::fs::write(&right, "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\n").unwrap();
+    add_sha256_checksum(&right, false, true, true).unwrap();
+    add_checksum(&right, false, true, true).unwrap();
+    assert_eq!(verify_checksum(&right).unwrap(), ChecksumResult::Valid);
+
+    // The other way round: the checksum is computed before the SHA line
+    // exists, so adding it leaves the MD5 describing the earlier file.
+    let wrong = dir.join("wrong.txt");
+    std::fs::write(&wrong, "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\n").unwrap();
+    add_checksum(&wrong, false, true, true).unwrap();
+    add_sha256_checksum(&wrong, false, true, true).unwrap();
+    assert!(
+        matches!(verify_checksum(&wrong).unwrap(), ChecksumResult::Invalid { .. }),
+        "writing the SHA header after the checksum should invalidate it"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

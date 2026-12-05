@@ -22,6 +22,7 @@ owo-colors = "4"
 similar = "3"
 urlencoding ="2.1"
 mimalloc = { version = "0.1", default-features = false }
+hmac-sha256 = "1.1.15"
 
 # Only to turn on ANSI escape processing for the console; see
 # enable_ansi_on_windows in main.rs. Already in the Windows dependency graph,
