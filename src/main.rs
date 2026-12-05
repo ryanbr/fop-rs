@@ -467,6 +467,126 @@ struct Args {
 /// Check the checksum of every file named by `--validate-checksum`, and say
 /// whether any of them failed, which is what the exit code is.
 ///
+/// Verify both headers of one list and repair whichever is wrong.
+///
+/// Shared by the directory pass and `--check-file`.
+fn fix_one(path: &Path, is_localhost: bool, quiet: bool, no_color: bool) {
+    // The SHA header first: rewriting it changes content the
+    // ABP checksum covers, so fixing it afterwards would leave
+    // the MD5 describing the file as it was. Done in this
+    // order, the check below sees the repaired file and fixes
+    // the MD5 in the same pass.
+    match fop_checksum::verify_sha256(path) {
+        Ok(fop_checksum::ChecksumResult::Valid) => {
+            if !quiet {
+                println!("SHA256 OK: {}", path.display());
+            }
+        }
+        Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
+            if !quiet {
+                eprintln!("SHA256 INVALID: {} (expected {}, found {}) - fixing...",
+                    path.display(), expected, found);
+            }
+            if let Err(e) = fop_checksum::add_sha256_checksum(path, is_localhost, quiet, no_color) {
+                eprintln!("Error fixing SHA256 for {}: {}", path.display(), e);
+            }
+        }
+        // A list without the header is not broken, and this
+        // repairs what is there rather than adding headers
+        // nobody asked for -- `--add-sha256-checksum` does that.
+        Ok(fop_checksum::ChecksumResult::Missing) => {}
+        Err(e) => eprintln!("Error reading {}: {}", path.display(), e),
+    }
+    match fop_checksum::verify_checksum(path) {
+        Ok(fop_checksum::ChecksumResult::Valid) => {
+            if !quiet {
+                println!("Checksum OK: {}", path.display());
+            }
+        }
+        Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
+            if !quiet {
+                eprintln!("Checksum INVALID: {} (expected {}, found {}) - fixing...",
+                    path.display(), expected, found);
+            }
+            if let Err(e) = fop_checksum::add_checksum(path, is_localhost, quiet, no_color) {
+                eprintln!("Error fixing checksum for {}: {}", path.display(), e);
+            }
+        }
+        Ok(fop_checksum::ChecksumResult::Missing) => {
+            if !quiet {
+                eprintln!("Checksum MISSING: {} - adding...", path.display());
+            }
+            if let Err(e) = fop_checksum::add_checksum(path, is_localhost, quiet, no_color) {
+                eprintln!("Error adding checksum for {}: {}", path.display(), e);
+            }
+        }
+        Err(e) => {
+            eprintln!("Error reading {}: {}", path.display(), e);
+        }
+    }
+}
+
+/// Verify both headers of one list and say whether either failed.
+///
+/// Shared by the directory walk and `--check-file`, which validated nothing
+/// at all before: a maintainer checking one file was told it had been sorted
+/// and never that its checksum no longer matched.
+fn validate_one(path: &Path, quiet: bool) -> bool {
+    let mut failed = false;
+        match fop_checksum::verify_checksum(path) {
+            Ok(fop_checksum::ChecksumResult::Valid) => {
+                if !quiet {
+                    println!("Checksum OK: {}", path.display());
+                }
+            }
+            Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
+                eprintln!(
+                    "Checksum FAILED: {} (expected {}, found {})",
+                    path.display(),
+                    expected,
+                    found
+                );
+                failed = true;
+            }
+            Ok(fop_checksum::ChecksumResult::Missing) => {
+                eprintln!("Checksum FAILED: {} (no checksum line)", path.display());
+                failed = true;
+            }
+            Err(e) => {
+                eprintln!("Error reading {}: {}", path.display(), e);
+                // Unreadable: no point asking about the other header too.
+                return true;
+            }
+        }
+        // And the SHA-256 header, where the list carries one. A list
+        // without it is not failing anything -- `Missing` here means
+        // there is nothing to check, unlike the ABP checksum, whose
+        // absence is the whole point of asking.
+        match fop_checksum::verify_sha256(path) {
+            Ok(fop_checksum::ChecksumResult::Valid) => {
+                if !quiet {
+                    println!("SHA256 OK: {}", path.display());
+                }
+            }
+            Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
+                eprintln!(
+                    "SHA256 FAILED: {} (expected {}, found {})",
+                    path.display(),
+                    expected,
+                    found
+                );
+                failed = true;
+            }
+            Ok(fop_checksum::ChecksumResult::Missing) => {}
+            Err(e) => {
+                eprintln!("Error reading {}: {}", path.display(), e);
+                failed = true;
+            }
+        }
+    failed
+}
+
+
 /// A file named here is one the caller says carries a checksum, so a file
 /// without one has failed: it is the state a download truncated mid-header
 /// leaves, and the state a list that never had `--add-checksum` run over it
@@ -491,59 +611,11 @@ fn validate_named_checksums(locations: &[PathBuf], named: &[String], quiet: bool
             let path = entry.path();
             let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
-            if named.iter().any(|f| filename == f.as_str())
-                || named.iter().any(|f| path.ends_with(f.as_str()))
+            if (named.iter().any(|f| filename == f.as_str())
+                || named.iter().any(|f| path.ends_with(f.as_str())))
+                && validate_one(path, quiet)
             {
-                match fop_checksum::verify_checksum(path) {
-                    Ok(fop_checksum::ChecksumResult::Valid) => {
-                        if !quiet {
-                            println!("Checksum OK: {}", path.display());
-                        }
-                    }
-                    Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
-                        eprintln!(
-                            "Checksum FAILED: {} (expected {}, found {})",
-                            path.display(),
-                            expected,
-                            found
-                        );
-                        any_failed = true;
-                    }
-                    Ok(fop_checksum::ChecksumResult::Missing) => {
-                        eprintln!("Checksum FAILED: {} (no checksum line)", path.display());
-                        any_failed = true;
-                    }
-                    Err(e) => {
-                        eprintln!("Error reading {}: {}", path.display(), e);
-                        any_failed = true;
-                        continue;
-                    }
-                }
-                // And the SHA-256 header, where the list carries one. A list
-                // without it is not failing anything -- `Missing` here means
-                // there is nothing to check, unlike the ABP checksum, whose
-                // absence is the whole point of asking.
-                match fop_checksum::verify_sha256(path) {
-                    Ok(fop_checksum::ChecksumResult::Valid) => {
-                        if !quiet {
-                            println!("SHA256 OK: {}", path.display());
-                        }
-                    }
-                    Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
-                        eprintln!(
-                            "SHA256 FAILED: {} (expected {}, found {})",
-                            path.display(),
-                            expected,
-                            found
-                        );
-                        any_failed = true;
-                    }
-                    Ok(fop_checksum::ChecksumResult::Missing) => {}
-                    Err(e) => {
-                        eprintln!("Error reading {}: {}", path.display(), e);
-                        any_failed = true;
-                    }
-                }
+                any_failed = true;
             }
         }
     }
@@ -3203,62 +3275,8 @@ fn process_location(
                 if validate_checksum_and_fix.iter().any(|f| filename == f.as_str())
                     || validate_checksum_and_fix.iter().any(|f| path.ends_with(f.as_str()))
                 {
-                    // The SHA header first: rewriting it changes content the
-                    // ABP checksum covers, so fixing it afterwards would leave
-                    // the MD5 describing the file as it was. Done in this
-                    // order, the check below sees the repaired file and fixes
-                    // the MD5 in the same pass.
-                    match fop_checksum::verify_sha256(path) {
-                        Ok(fop_checksum::ChecksumResult::Valid) => {
-                            if !quiet {
-                                println!("SHA256 OK: {}", path.display());
-                            }
-                        }
-                        Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
-                            if !quiet {
-                                eprintln!("SHA256 INVALID: {} (expected {}, found {}) - fixing...",
-                                    path.display(), expected, found);
-                            }
-                            let is_localhost = is_localhost_file(path, localhost, localhost_files);
-                            if let Err(e) = fop_checksum::add_sha256_checksum(path, is_localhost, quiet, no_color) {
-                                eprintln!("Error fixing SHA256 for {}: {}", path.display(), e);
-                            }
-                        }
-                        // A list without the header is not broken, and this
-                        // repairs what is there rather than adding headers
-                        // nobody asked for -- `--add-sha256-checksum` does that.
-                        Ok(fop_checksum::ChecksumResult::Missing) => {}
-                        Err(e) => eprintln!("Error reading {}: {}", path.display(), e),
-                    }
-                    match fop_checksum::verify_checksum(path) {
-                        Ok(fop_checksum::ChecksumResult::Valid) => {
-                            if !quiet {
-                                println!("Checksum OK: {}", path.display());
-                            }
-                        }
-                        Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
-                            if !quiet {
-                                eprintln!("Checksum INVALID: {} (expected {}, found {}) - fixing...",
-                                    path.display(), expected, found);
-                            }
-                            let is_localhost = is_localhost_file(path, localhost, localhost_files);
-                            if let Err(e) = fop_checksum::add_checksum(path, is_localhost, quiet, no_color) {
-                                eprintln!("Error fixing checksum for {}: {}", path.display(), e);
-                            }
-                        }
-                        Ok(fop_checksum::ChecksumResult::Missing) => {
-                            if !quiet {
-                                eprintln!("Checksum MISSING: {} - adding...", path.display());
-                            }
-                            let is_localhost = is_localhost_file(path, localhost, localhost_files);
-                            if let Err(e) = fop_checksum::add_checksum(path, is_localhost, quiet, no_color) {
-                                eprintln!("Error adding checksum for {}: {}", path.display(), e);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Error reading {}: {}", path.display(), e);
-                        }
-                    }
+                    let is_localhost = is_localhost_file(path, localhost, localhost_files);
+                    fix_one(path, is_localhost, quiet, no_color);
                 }
             }
         }
@@ -3858,8 +3876,12 @@ fn main() {
         }
     }
 
-    // Validate checksums if requested
-    if !args.validate_checksum.is_empty()
+    // Validate checksums if requested. Not in `--check-file` mode, which
+    // validates the one file it was given: `locations` falls back to the
+    // working directory, so the walk would find that file again and report
+    // every verdict twice.
+    if args.check_file.is_none()
+        && !args.validate_checksum.is_empty()
         && validate_named_checksums(&locations, &args.validate_checksum, args.quiet)
     {
         std::process::exit(1);
@@ -3964,6 +3986,15 @@ fn main() {
             return;
         }
 
+        // Validation, which this route did not do at all: a maintainer
+        // checking one file was told it had been sorted and never that its
+        // checksum no longer matched, while the same options on a directory
+        // reported it and exited 1. Before the sort and exiting the same way,
+        // so a bad checksum is not quietly replaced by a fresh one.
+        if file_named(file_path, &args.validate_checksum) && validate_one(file_path, args.quiet) {
+            std::process::exit(1);
+        }
+
         // The same window the directory path locks: this mode sorts, writes,
         // adds checksums and commits, and did all of it unserialised.
         let _repo_lock = phase_lock(containing_dir(file_path), args.no_repo_lock, args.quiet);
@@ -4058,6 +4089,12 @@ fn main() {
                 let is_localhost = is_localhost_file(file_path, args.localhost, &args.localhost_files);
                 let _ = fop_checksum::add_checksum(file_path, is_localhost, args.quiet, args.no_color);
             }
+        }
+
+        // And the repair pass, after the two that write, as on a directory.
+        if !check_file_config.dry_run && file_named(file_path, &args.validate_checksum_and_fix) {
+            let is_localhost = is_localhost_file(file_path, args.localhost, &args.localhost_files);
+            fix_one(file_path, is_localhost, args.quiet, args.no_color);
         }
 
         // Handle git commit (unless no_commit mode)

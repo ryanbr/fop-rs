@@ -499,3 +499,78 @@ fn a_checksum_line_ending_with_the_right_digest_is_still_repaired() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `--check-file` validates and repairs the file it was given. The repair
+/// pass lives in the directory walk, which this mode never enters, so
+/// `--validate-checksum-and-fix=` reported a checksum invalid and left it
+/// that way. Reporting happened to work, but only because `locations` falls
+/// back to the working directory and the walk found the file again -- which
+/// also meant every verdict was printed twice.
+#[test]
+fn check_file_validates_and_repairs_the_file_it_was_given() {
+    let dir = scratch("check-file-validate");
+    let list = dir.join("l.txt");
+    let seed = || {
+        std::fs::write(&list, "[Adblock Plus 2.0]\n! Title: t\na.com##.ad\nb.com##.ad\n").unwrap();
+        let mut c = fop();
+        c.current_dir(&dir)
+            .arg("--no-commit")
+            .arg("--check-file=l.txt")
+            .arg("--add-sha256-checksum=l.txt")
+            .arg("--add-checksum=l.txt")
+            .output()
+            .expect("failed to run fop");
+    };
+    let run = |args: &[&str]| -> (bool, String) {
+        let mut c = fop();
+        c.current_dir(&dir).arg("--no-commit").arg("--check-file=l.txt");
+        for a in args {
+            c.arg(a);
+        }
+        let out = c.output().expect("failed to run fop");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+
+    // Each verdict once, not twice.
+    seed();
+    let (ok, log) = run(&["--validate-checksum=l.txt"]);
+    assert!(ok, "{}", log);
+    assert_eq!(
+        log.matches("Checksum OK").count(),
+        1,
+        "the verdict was printed more than once: {}",
+        log
+    );
+    assert_eq!(log.matches("SHA256 OK").count(), 1, "{}", log);
+
+    // A bad checksum fails the run, as it does on a directory.
+    seed();
+    let body = std::fs::read_to_string(&list).unwrap().replace("! Checksum: ", "! Checksum: X");
+    std::fs::write(&list, body).unwrap();
+    let (ok, log) = run(&["--validate-checksum=l.txt"]);
+    assert!(!ok, "a corrupted checksum passed under --check-file: {}", log);
+    assert!(log.contains("Checksum FAILED"), "{}", log);
+
+    // And the repair pass runs, which it did not before.
+    seed();
+    let body = std::fs::read_to_string(&list).unwrap().replace("! SHA256: ", "! SHA256: 0");
+    std::fs::write(&list, body).unwrap();
+    run(&["--add-checksum=l.txt"]);
+    let (_, fix) = run(&["--validate-checksum-and-fix=l.txt"]);
+    assert!(fix.contains("SHA256 INVALID"), "{}", fix);
+    let (ok, after) = run(&["--validate-checksum=l.txt"]);
+    assert!(
+        ok,
+        "--check-file left the file invalid after and-fix: {}{}",
+        fix, after
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

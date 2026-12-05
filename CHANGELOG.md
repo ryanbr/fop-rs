@@ -24,6 +24,15 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   other way round, the checksum describes the file as it was. One upshot is
   that tampering with the SHA line already breaks the ABP checksum.
 
+- Fixed: `--check-file=` now validates and repairs the file it was given.
+  `--validate-checksum-and-fix=` reported a checksum invalid and left it that
+  way, because the repair pass lives in the directory walk that this mode
+  never enters. Reporting did work, but only because the locations list falls
+  back to the working directory and the walk found the same file again --
+  which also printed every verdict twice. The named file is now validated
+  once, directly, and the walk is skipped in this mode. Both routes share one
+  implementation, so neither can drift from the other again.
+
 - Fixed: `--validate-checksum-and-fix=` reported a checksum invalid, said it
   was fixing it, and wrote nothing, when the existing value merely ended with
   the correct digest -- `! Checksum: Xw7dGp...` where `w7dGp...` was right, as
