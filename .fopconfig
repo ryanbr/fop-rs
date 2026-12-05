@@ -40,9 +40,6 @@ backup = false
 # Comment line prefixes (default: !)
 comments = !
 
-# Files to skip short domain check (comma-separated, partial names)
-disable-domain-limit =
-
 # Output warnings to file instead of stderr (leave empty for stderr)
 warning-output =
 
