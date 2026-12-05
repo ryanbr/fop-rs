@@ -532,57 +532,62 @@ fn fix_one(path: &Path, is_localhost: bool, quiet: bool, no_color: bool) {
 /// at all before: a maintainer checking one file was told it had been sorted
 /// and never that its checksum no longer matched.
 fn validate_one(path: &Path, quiet: bool) -> bool {
+    // One read answers for both headers. Reading per header costs a syscall
+    // per list and lets the two verdicts describe different bytes if the file
+    // changes in between.
+    let content = match std::fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error reading {}: {}", path.display(), e);
+            return true;
+        }
+    };
     let mut failed = false;
-        match fop_checksum::verify_checksum(path) {
-            Ok(fop_checksum::ChecksumResult::Valid) => {
-                if !quiet {
-                    println!("Checksum OK: {}", path.display());
-                }
-            }
-            Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
-                eprintln!(
-                    "Checksum FAILED: {} (expected {}, found {})",
-                    path.display(),
-                    expected,
-                    found
-                );
-                failed = true;
-            }
-            Ok(fop_checksum::ChecksumResult::Missing) => {
-                eprintln!("Checksum FAILED: {} (no checksum line)", path.display());
-                failed = true;
-            }
-            Err(e) => {
-                eprintln!("Error reading {}: {}", path.display(), e);
-                // Unreadable: no point asking about the other header too.
-                return true;
+
+    match fop_checksum::verify_checksum_in(&content) {
+        fop_checksum::ChecksumResult::Valid => {
+            if !quiet {
+                println!("Checksum OK: {}", path.display());
             }
         }
-        // And the SHA-256 header, where the list carries one. A list
-        // without it is not failing anything -- `Missing` here means
-        // there is nothing to check, unlike the ABP checksum, whose
-        // absence is the whole point of asking.
-        match fop_checksum::verify_sha256(path) {
-            Ok(fop_checksum::ChecksumResult::Valid) => {
-                if !quiet {
-                    println!("SHA256 OK: {}", path.display());
-                }
-            }
-            Ok(fop_checksum::ChecksumResult::Invalid { expected, found }) => {
-                eprintln!(
-                    "SHA256 FAILED: {} (expected {}, found {})",
-                    path.display(),
-                    expected,
-                    found
-                );
-                failed = true;
-            }
-            Ok(fop_checksum::ChecksumResult::Missing) => {}
-            Err(e) => {
-                eprintln!("Error reading {}: {}", path.display(), e);
-                failed = true;
+        fop_checksum::ChecksumResult::Invalid { expected, found } => {
+            eprintln!(
+                "Checksum FAILED: {} (expected {}, found {})",
+                path.display(),
+                expected,
+                found
+            );
+            failed = true;
+        }
+        // A file named for validation is one the caller says carries a
+        // checksum, so having none is a failure, not nothing to check.
+        fop_checksum::ChecksumResult::Missing => {
+            eprintln!("Checksum FAILED: {} (no checksum line)", path.display());
+            failed = true;
+        }
+    }
+
+    // And the SHA-256 header, where the list carries one. A list without it
+    // is not failing anything, unlike the ABP checksum above, whose absence
+    // is the whole point of asking.
+    match fop_checksum::verify_sha256_in(&content) {
+        fop_checksum::ChecksumResult::Valid => {
+            if !quiet {
+                println!("SHA256 OK: {}", path.display());
             }
         }
+        fop_checksum::ChecksumResult::Invalid { expected, found } => {
+            eprintln!(
+                "SHA256 FAILED: {} (expected {}, found {})",
+                path.display(),
+                expected,
+                found
+            );
+            failed = true;
+        }
+        fop_checksum::ChecksumResult::Missing => {}
+    }
+
     failed
 }
 

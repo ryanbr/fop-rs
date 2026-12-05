@@ -211,10 +211,20 @@ pub enum ChecksumResult {
 /// SHA256 line already fails the ABP checksum, since the MD5 covers this
 /// line -- this catches the other case, a header left stale while the MD5 was
 /// refreshed.
+/// Read `filename` and verify the `! SHA256:` header.
 pub fn verify_sha256(filename: &Path) -> io::Result<ChecksumResult> {
-    let content = fs::read_to_string(filename)?;
+    Ok(verify_sha256_in(&fs::read_to_string(filename)?))
+}
+
+/// Verify the `! SHA256:` header in content already read.
+///
+/// Separate from the wrapper so one read can answer for both headers:
+/// reading the file once per header costs a syscall per list, and
+/// leaves the two verdicts describing whatever each read happened to
+/// see rather than the same bytes.
+pub fn verify_sha256_in(content: &str) -> ChecksumResult {
     if content.is_empty() {
-        return Ok(ChecksumResult::Missing);
+        return ChecksumResult::Missing;
     }
     let found = content
         .lines()
@@ -222,22 +232,32 @@ pub fn verify_sha256(filename: &Path) -> io::Result<ChecksumResult> {
         .and_then(|line| line.split(':').nth(1))
         .map(|v| v.trim().to_ascii_lowercase());
     let Some(found) = found else {
-        return Ok(ChecksumResult::Missing);
+        return ChecksumResult::Missing;
     };
-    let expected = calculate_sha256(&content);
+    let expected = calculate_sha256(content);
     if found == expected {
-        Ok(ChecksumResult::Valid)
+        ChecksumResult::Valid
     } else {
-        Ok(ChecksumResult::Invalid { expected, found })
+        ChecksumResult::Invalid { expected, found }
     }
 }
 
 /// Verify checksum in a filter list file.
 /// Returns the verification result without modifying the file.
+/// Read `filename` and verify the ABP checksum.
 pub fn verify_checksum(filename: &Path) -> io::Result<ChecksumResult> {
-    let content = fs::read_to_string(filename)?;
+    Ok(verify_checksum_in(&fs::read_to_string(filename)?))
+}
+
+/// Verify the ABP checksum in content already read.
+///
+/// Separate from the wrapper so one read can answer for both headers:
+/// reading the file once per header costs a syscall per list, and
+/// leaves the two verdicts describing whatever each read happened to
+/// see rather than the same bytes.
+pub fn verify_checksum_in(content: &str) -> ChecksumResult {
     if content.is_empty() {
-        return Ok(ChecksumResult::Missing);
+        return ChecksumResult::Missing;
     }
 
     let lines: Vec<&str> = content.lines().collect();
@@ -249,16 +269,16 @@ pub fn verify_checksum(filename: &Path) -> io::Result<ChecksumResult> {
         .map(|s| s.trim().to_string());
 
     let Some(found) = found_checksum else {
-        return Ok(ChecksumResult::Missing);
+        return ChecksumResult::Missing;
     };
 
     // Calculate expected checksum
-    let expected = calculate_checksum(&hash_input(&content, &lines));
+    let expected = calculate_checksum(&hash_input(content, &lines));
 
     if expected == found {
-        Ok(ChecksumResult::Valid)
+        ChecksumResult::Valid
     } else {
-        Ok(ChecksumResult::Invalid { expected, found })
+        ChecksumResult::Invalid { expected, found }
     }
 }
 
