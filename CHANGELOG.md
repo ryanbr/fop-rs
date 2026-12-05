@@ -24,6 +24,14 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   other way round, the checksum describes the file as it was. One upshot is
   that tampering with the SHA line already breaks the ABP checksum.
 
+- The sort's stale-checksum warning covers the new header. A list carrying
+  `! SHA256:` that is sorted without `--add-sha256-checksum` publishes a
+  digest for the text before the sort, and nothing in the run said so --
+  the same trap the warning has always covered for `! Checksum:`. Each
+  condition tests its own header, so a list with only one of the two is not
+  told about the other. `add-sha256-checksum = true` under a `[filename]`
+  section suppresses it exactly as the flag does.
+
 - `--validate-checksum=` and `--validate-checksum-and-fix=` cover the new
   header where a list carries one, and `and-fix` repairs it before the
   checksum so both end up consistent in a single pass. A list without the

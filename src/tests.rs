@@ -3550,6 +3550,7 @@ fn test_sort_config(comment_chars: &[String]) -> crate::fop_sort::SortConfig<'_>
         output_changed: false,
         add_timestamp: false,
         add_checksum: false,
+        add_sha256_checksum: false,
         benchmark: false,
     }
 }

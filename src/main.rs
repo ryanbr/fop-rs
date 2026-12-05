@@ -581,6 +581,7 @@ fn sort_config_from(args: &Args) -> SortConfig<'_> {
         // named lists and any `[filename]` section against the actual path.
         add_timestamp: false,
         add_checksum: false,
+        add_sha256_checksum: false,
         benchmark: args.benchmark,
     }
 }
@@ -637,6 +638,7 @@ impl FileOverrides {
         // method; one place is enough now that every override comes through
         // here.
         if let Some(true) = self.add_checksum { config.add_checksum = true; }
+        if let Some(true) = self.add_sha256_checksum { config.add_sha256_checksum = true; }
     }
 }
 
@@ -2976,6 +2978,7 @@ fn process_location(
             output_changed: sort_config.output_changed,
             add_timestamp: file_named(path, add_timestamp),
             add_checksum: file_named(path, add_checksum),
+            add_sha256_checksum: file_named(path, add_sha256_checksum),
             benchmark: sort_config.benchmark,
         };
         // Apply per-file overrides from [filename] sections in .fopconfig

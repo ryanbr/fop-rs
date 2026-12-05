@@ -419,6 +419,7 @@ pub struct SortConfig<'a> {
     /// whose checksum is about to be brought up to date from one whose
     /// checksum it is about to leave wrong.
     pub add_checksum: bool,
+    pub add_sha256_checksum: bool,
     /// Timing the sort (`--benchmark`): nothing reads the result
     pub benchmark: bool,
 }
@@ -3497,27 +3498,50 @@ pub fn fop_sort(filename: &Path, config: &SortConfig) -> io::Result<Option<Strin
             // that knows the file really did change, so a list already in
             // FOP's order is not warned about year after year. `original`
             // is in hand already, so finding the line costs no read.
-            if !config.quiet
-                && !config.limited_quiet
-                && !config.add_checksum
-                && content
+            if !config.quiet && !config.limited_quiet {
+                let header: Vec<&str> = content
                     .split(|b| *b == b'\n')
                     .take(CHECK_LINES)
                     .filter_map(|l| std::str::from_utf8(l).ok())
-                    .any(crate::fop_checksum::is_checksum_line)
-            {
+                    .collect();
                 let name = filename
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("that file");
-                crate::write_warning(&format!(
-                    "Checksum not updated: {} was rewritten and its `! Checksum:` line left as \
-                     written, so the checksum no longer matches. Add `add-checksum = true` under \
-                     `[{}]` in .fopconfig, or pass `--add-checksum={}`.",
-                    filename.display(),
-                    name,
-                    name,
-                ));
+                if !config.add_checksum
+                    && header
+                        .iter()
+                        .copied()
+                        .any(crate::fop_checksum::is_checksum_line)
+                {
+                    crate::write_warning(&format!(
+                        "Checksum not updated: {} was rewritten and its `! Checksum:` line left as \
+                         written, so the checksum no longer matches. Add `add-checksum = true` under \
+                         `[{}]` in .fopconfig, or pass `--add-checksum={}`.",
+                        filename.display(),
+                        name,
+                        name,
+                    ));
+                }
+                // The same trap, for the other header. A list carrying
+                // `! SHA256:` and sorted without the flag publishes a digest
+                // for the text before the sort, and nothing else would say so.
+                if !config.add_sha256_checksum
+                    && header
+                        .iter()
+                        .copied()
+                        .any(crate::fop_checksum::is_sha256_line)
+                {
+                    crate::write_warning(&format!(
+                        "SHA256 not updated: {} was rewritten and its `! SHA256:` line left as \
+                         written, so the digest no longer matches. Add \
+                         `add-sha256-checksum = true` under `[{}]` in .fopconfig, or pass \
+                         `--add-sha256-checksum={}`.",
+                        filename.display(),
+                        name,
+                        name,
+                    ));
+                }
             }
             if !config.quiet {
                 if config.no_color {

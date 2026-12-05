@@ -189,3 +189,117 @@ fn both_checksum_headers_are_valid_after_one_run() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A list carrying `! SHA256:` that is sorted without the flag publishes a
+/// digest for the text before the sort. The sort already warned about the ABP
+/// checksum in that position; the SHA header needs the same warning, and
+/// nothing else in a run would mention it.
+#[test]
+fn a_stale_sha256_header_is_warned_about_like_the_checksum() {
+    let dir = scratch("sha256-stale-warning");
+    let list = dir.join("l.txt");
+    std::fs::write(&list, "[Adblock Plus 2.0]\n! Title: t\nb.com##.ad\na.com##.ad\n").unwrap();
+    let run = |args: &[&str]| -> String {
+        let mut c = fop();
+        c.current_dir(&dir).arg("--no-commit");
+        for a in args {
+            c.arg(a);
+        }
+        let out = c.arg(".").output().expect("failed to run fop");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+
+    run(&["--add-sha256-checksum=l.txt", "--add-checksum=l.txt"]);
+
+    // Sorted with neither flag: both headers go stale, both are reported.
+    std::fs::write(
+        &list,
+        format!("{}zz.com##.ad\n", std::fs::read_to_string(&list).unwrap()),
+    )
+    .unwrap();
+    let neither = run(&[]);
+    assert!(neither.contains("Checksum not updated"), "{}", neither);
+    assert!(neither.contains("SHA256 not updated"), "{}", neither);
+
+    // The hole this closes: the checksum is refreshed, the SHA is not, and
+    // only the SHA warning should fire.
+    std::fs::write(
+        &list,
+        format!("{}yy.com##.ad\n", std::fs::read_to_string(&list).unwrap()),
+    )
+    .unwrap();
+    let md5_only = run(&["--add-checksum=l.txt"]);
+    assert!(
+        md5_only.contains("SHA256 not updated"),
+        "a stale SHA256 header went unreported: {}",
+        md5_only
+    );
+    assert!(!md5_only.contains("Checksum not updated"), "{}", md5_only);
+
+    // Both asked for: nothing to warn about.
+    std::fs::write(
+        &list,
+        format!("{}xx.com##.ad\n", std::fs::read_to_string(&list).unwrap()),
+    )
+    .unwrap();
+    let both = run(&["--add-sha256-checksum=l.txt", "--add-checksum=l.txt"]);
+    assert!(!both.contains("not updated"), "warned anyway: {}", both);
+
+    // A list with only the ABP checksum must never draw the SHA warning:
+    // the two conditions have to test their own header, not merely fire
+    // together.
+    let plain_dir = scratch("sha256-md5-only");
+    let plain = plain_dir.join("p.txt");
+    std::fs::write(&plain, "[Adblock Plus 2.0]\n! Title: p\nb.com##.ad\na.com##.ad\n").unwrap();
+    let run_plain = |args: &[&str]| -> String {
+        let mut c = fop();
+        c.current_dir(&plain_dir).arg("--no-commit");
+        for a in args {
+            c.arg(a);
+        }
+        let out = c.arg(".").output().expect("failed to run fop");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    run_plain(&["--add-checksum=p.txt"]);
+    std::fs::write(
+        &plain,
+        format!("{}qq.com##.ad\n", std::fs::read_to_string(&plain).unwrap()),
+    )
+    .unwrap();
+    let md5_header_only = run_plain(&[]);
+    assert!(
+        md5_header_only.contains("Checksum not updated"),
+        "{}",
+        md5_header_only
+    );
+    assert!(
+        !md5_header_only.contains("SHA256 not updated"),
+        "warned about a header the list does not have: {}",
+        md5_header_only
+    );
+    let _ = std::fs::remove_dir_all(&plain_dir);
+
+    // And the per-file form suppresses it just as the global flag does.
+    std::fs::write(dir.join(".fopconfig"), "[l.txt]\nadd-sha256-checksum = true\nadd-checksum = true\n").unwrap();
+    std::fs::write(
+        &list,
+        format!("{}ww.com##.ad\n", std::fs::read_to_string(&list).unwrap()),
+    )
+    .unwrap();
+    let per_file = run(&[]);
+    assert!(
+        !per_file.contains("not updated"),
+        "the [l.txt] section did not suppress it: {}",
+        per_file
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
