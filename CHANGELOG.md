@@ -68,6 +68,26 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   alone. A correct checksum is still not rewritten, in any spacing, so no
   list starts churning.
 
+- `--add-sha256-checksum=` alone, on a list that carries an ABP checksum,
+  now says that it left that checksum stale. Writing the header rewrites the
+  file and the ABP checksum covers that line, so the checksum stops matching
+  -- and the sort's own stale-checksum warning cannot see it, because that
+  one fires when the *sort* rewrote the file and this pass runs after it. The
+  list published with a checksum that no longer validated, silently: the same
+  trap `--add-timestamp=` had. Asking for both in one run is unaffected, and
+  a run that rewrites nothing stays quiet.
+
+  Both flags remain independent: either alone, both together, globally or
+  under a `[filename]` section.
+
+- A second `! SHA256:` line is dropped rather than left behind, as the ABP
+  checksum has always done with its duplicates, and the run reports how many
+  it dropped. The writer replaced the first match and kept the rest, so a
+  file could carry a stale digest indefinitely -- invisibly, because
+  `verify_sha256` reads the first line and called the file valid with the
+  stale one still in it. Writing a header the file already has still changes
+  nothing, so nothing starts churning.
+
 - The sort's stale-checksum warning covers the new header. A list carrying
   `! SHA256:` that is sorted without `--add-sha256-checksum` publishes a
   digest for the text before the sort, and nothing in the run said so --

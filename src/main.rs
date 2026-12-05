@@ -526,6 +526,44 @@ fn fix_one(path: &Path, is_localhost: bool, quiet: bool, no_color: bool) {
     }
 }
 
+/// Warn when writing the SHA-256 header has left an ABP checksum behind.
+///
+/// The ABP checksum covers the `! SHA256:` line -- the reference validator
+/// strips only `checksum:` lines before hashing -- so adding or refreshing
+/// that header rewrites the file under a checksum computed for the text
+/// before it. The sort's own stale-checksum warning cannot see this: that
+/// one fires when the *sort* rewrote the file, and this pass runs after it.
+/// Without this, `--add-sha256-checksum=` alone on a list carrying a
+/// checksum published a list whose checksum no longer validated, silently --
+/// the same trap `--add-timestamp=` had.
+fn warn_if_sha_pass_staled_the_checksum(path: &Path, checksum_wanted: bool, quiet: bool) {
+    if quiet || checksum_wanted {
+        return;
+    }
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
+    // The header window, as the sort's warning uses: a checksum line lives at
+    // the top, and scanning a whole list for one costs more than it is worth.
+    if !content
+        .lines()
+        .take(50)
+        .any(fop_checksum::is_checksum_line)
+    {
+        return;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("that file");
+    write_warning(&format!(
+        "Checksum not updated: the `! SHA256:` header was written to {}, which the \
+         `! Checksum:` line covers, so the checksum no longer matches. Add \
+         `add-checksum = true` under `[{}]` in .fopconfig, or pass `--add-checksum={}` \
+         in the same run.",
+        path.display(),
+        name,
+        name,
+    ));
+}
+
 /// Verify both headers of one list and say whether either failed.
 ///
 /// Shared by the directory walk and `--check-file`, which validated nothing
@@ -3267,10 +3305,14 @@ fn process_location(
                     || file_named(path, add_sha256_checksum);
                 if wanted {
                     let is_localhost = is_localhost_file(path, localhost, localhost_files);
-                    if let Err(e) =
-                        fop_checksum::add_sha256_checksum(path, is_localhost, quiet, no_color)
-                    {
-                        eprintln!("Error adding SHA256 to {}: {}", path.display(), e);
+                    match fop_checksum::add_sha256_checksum(path, is_localhost, quiet, no_color) {
+                        Ok(Some(_)) => warn_if_sha_pass_staled_the_checksum(
+                            path,
+                            file_wanted(path, add_checksum, file_overrides, |o| o.add_checksum),
+                            quiet,
+                        ),
+                        Ok(None) => {}
+                        Err(e) => eprintln!("Error adding SHA256 to {}: {}", path.display(), e),
                     }
                 }
             }
@@ -4125,8 +4167,16 @@ fn main() {
         // directory pass does it in that order: the ABP digest covers this line.
         if !check_file_config.dry_run && !args.add_sha256_checksum.is_empty() && file_named(file_path, &args.add_sha256_checksum) {
             let is_localhost = is_localhost_file(file_path, args.localhost, &args.localhost_files);
-            if let Err(e) = fop_checksum::add_sha256_checksum(file_path, is_localhost, args.quiet, args.no_color) {
-                eprintln!("Error adding SHA256 to {}: {}", file_path.display(), e);
+            match fop_checksum::add_sha256_checksum(file_path, is_localhost, args.quiet, args.no_color) {
+                Ok(Some(_)) => warn_if_sha_pass_staled_the_checksum(
+                    file_path,
+                    file_wanted(file_path, &args.add_checksum, &args.file_overrides, |o| {
+                        o.add_checksum
+                    }),
+                    args.quiet,
+                ),
+                Ok(None) => {}
+                Err(e) => eprintln!("Error adding SHA256 to {}: {}", file_path.display(), e),
             }
         }
 

@@ -650,3 +650,73 @@ fn the_validate_settings_work_from_the_config_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Writing the SHA header rewrites the file, and the ABP checksum covers that
+/// line, so `--add-sha256-checksum=` alone on a list that carries a checksum
+/// leaves it stale. The sort's own warning cannot see this: that one fires
+/// when the sort rewrote the file, and this pass runs after it. Unwarned, the
+/// list published with a checksum that no longer validated.
+#[test]
+fn a_sha_only_run_warns_that_it_staled_the_checksum() {
+    let dir = scratch("sha-staled-checksum");
+    let list = dir.join("l.txt");
+    let run = |args: &[&str]| -> String {
+        let mut c = fop();
+        c.current_dir(&dir).arg("--no-commit");
+        for a in args {
+            c.arg(a);
+        }
+        let out = c.arg(".").output().expect("failed to run fop");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let seed = |with_checksum: bool| {
+        std::fs::write(&list, "[Adblock Plus 2.0]\n! Title: t\na.com##.ad\nb.com##.ad\n").unwrap();
+        if with_checksum {
+            run(&["--add-checksum=l.txt"]);
+        }
+    };
+
+    // The case: a checksum is there, only the SHA header is asked for.
+    seed(true);
+    let log = run(&["--add-sha256-checksum=l.txt"]);
+    assert!(
+        log.contains("Checksum not updated"),
+        "no warning that the checksum went stale: {}",
+        log
+    );
+    let mut c = fop();
+    let out = c
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--validate-checksum=l.txt")
+        .arg(".")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "the checksum should now be stale");
+
+    // Both asked for: nothing is left behind, so nothing to warn about.
+    seed(true);
+    let both = run(&["--add-sha256-checksum=l.txt", "--add-checksum=l.txt"]);
+    assert!(!both.contains("Checksum not updated"), "{}", both);
+
+    // No checksum in the file: there is nothing to stale.
+    seed(false);
+    let none = run(&["--add-sha256-checksum=l.txt"]);
+    assert!(!none.contains("Checksum not updated"), "{}", none);
+
+    // A run that changes nothing must not warn either.
+    seed(true);
+    run(&["--add-sha256-checksum=l.txt", "--add-checksum=l.txt"]);
+    let settled = run(&["--add-sha256-checksum=l.txt"]);
+    assert!(
+        !settled.contains("Checksum not updated"),
+        "warned on a run that rewrote nothing: {}",
+        settled
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

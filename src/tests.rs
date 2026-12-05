@@ -8158,3 +8158,69 @@ fn test_the_sha256_digest_has_a_known_answer() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A second `! SHA256:` line is dropped, not left behind. The ABP side has
+/// always collapsed its duplicates; this one replaced the first match and
+/// kept the rest, so a file could carry a stale digest indefinitely --
+/// invisibly, because `verify_sha256` reads the first line and would call the
+/// file valid with the stale one still in it.
+#[test]
+fn test_a_duplicate_sha256_header_is_dropped() {
+    use crate::fop_checksum::{add_sha256_checksum, is_sha256_line, verify_sha256, ChecksumResult};
+
+    let dir = std::env::temp_dir().join(format!("fop-checksum-dup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("l.txt");
+    let headers = |p: &std::path::Path| -> Vec<String> {
+        std::fs::read_to_string(p)
+            .unwrap()
+            .lines()
+            .filter(|l| is_sha256_line(l))
+            .map(|l| l.to_string())
+            .collect()
+    };
+
+    // Two of them, neither right.
+    std::fs::write(
+        &f,
+        "[Adblock Plus 2.0]\n! SHA256: 1111\n! SHA256: 2222\n! Title: t\na.com##.ad\n",
+    )
+    .unwrap();
+    add_sha256_checksum(&f, false, true, true).unwrap();
+    assert_eq!(headers(&f).len(), 1, "a duplicate header survived");
+    assert_eq!(verify_sha256(&f).unwrap(), ChecksumResult::Valid);
+
+    // Writing again changes nothing, so the collapse settles.
+    let settled = std::fs::read_to_string(&f).unwrap();
+    assert_eq!(add_sha256_checksum(&f, false, true, true).unwrap(), None);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), settled);
+
+    // A correct header with a stale duplicate after it: still one line, and
+    // the file is not reported settled while the stale one is in it.
+    let body = std::fs::read_to_string(&f).unwrap();
+    let doubled = body.replacen("! SHA256: ", "! SHA256: deadbeef\n! SHA256: ", 1);
+    std::fs::write(&f, doubled).unwrap();
+    assert_eq!(headers(&f).len(), 2);
+    assert!(
+        add_sha256_checksum(&f, false, true, true).unwrap().is_some(),
+        "reported nothing to do with a stale duplicate present"
+    );
+    assert_eq!(headers(&f).len(), 1);
+    assert_eq!(verify_sha256(&f).unwrap(), ChecksumResult::Valid);
+
+    // And the other order: a correct header first, a stale duplicate after
+    // it. The early return has to count the headers, not just check that the
+    // first one reads right, or the stale line stays forever.
+    let body = std::fs::read_to_string(&f).unwrap();
+    let trailing = body.replacen("! Title: t", "! SHA256: deadbeef\n! Title: t", 1);
+    std::fs::write(&f, trailing).unwrap();
+    assert_eq!(headers(&f).len(), 2);
+    assert!(
+        add_sha256_checksum(&f, false, true, true).unwrap().is_some(),
+        "a correct first header made it stop, leaving the stale one behind"
+    );
+    assert_eq!(headers(&f).len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

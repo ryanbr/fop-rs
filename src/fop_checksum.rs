@@ -309,8 +309,15 @@ pub fn add_sha256_checksum(
 
     let lines: Vec<&str> = content.lines().collect();
     let existing = lines.iter().position(|l| is_sha256_line(l));
+    let header_count = lines.iter().filter(|l| is_sha256_line(l)).count();
+    // Settled only when there is exactly one and it already says this. A
+    // second header is work to do even when the first one is right: left
+    // alone it keeps a digest that answers for nothing, and `verify_sha256`
+    // reads the first line and would call the file valid with the stale one
+    // still in it. The ABP side has always collapsed its duplicates; this
+    // matches it rather than leaving the two headers behaving differently.
     if let Some(idx) = existing {
-        if lines[idx] == new_line {
+        if header_count == 1 && lines[idx] == new_line {
             return Ok(None);
         }
     }
@@ -319,7 +326,11 @@ pub fn add_sha256_checksum(
     match existing {
         Some(idx) => {
             for (i, line) in lines.iter().enumerate() {
-                out.push(if i == idx { new_line.clone() } else { (*line).to_string() });
+                if i == idx {
+                    out.push(new_line.clone());
+                } else if !is_sha256_line(line) {
+                    out.push((*line).to_string());
+                }
             }
         }
         None => {
@@ -341,6 +352,13 @@ pub fn add_sha256_checksum(
         text.push_str(line_ending);
     }
     fs::write(filename, text)?;
+    if !quiet && header_count > 1 {
+        println!(
+            "Dropped {} extra SHA256 line(s) from {}",
+            header_count - 1,
+            filename.display()
+        );
+    }
     if !quiet {
         use owo_colors::OwoColorize;
         if no_color {
