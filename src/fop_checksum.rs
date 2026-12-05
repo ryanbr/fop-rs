@@ -6,7 +6,6 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use owo_colors::OwoColorize;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use md5::Context;
@@ -287,6 +286,145 @@ pub fn verify_checksum_in(content: &str) -> ChecksumResult {
 ///
 /// Returns `Ok(None)` if the file was unchanged (checksum already correct),
 /// or `Ok(Some(checksum))` with the written checksum if the file was modified.
+/// What distinguishes one header from the other: how its line is recognised,
+/// what it is called, and how its digest is computed.
+struct Header {
+    /// The word after the comment marker, used in the line and in reports.
+    label: &'static str,
+    /// How this header is named when reporting dropped duplicates. Its own
+    /// field because the two were worded differently before they shared a
+    /// body -- `checksum` against `SHA256` -- and a refactor should not
+    /// reword either.
+    dropped_word: &'static str,
+    /// Recognises this header's line, in any spacing the lists use.
+    matches: fn(&str) -> bool,
+    /// The digest, given the file and its lines. The ABP checksum excludes
+    /// only its own line, because the reference validator does; the SHA-256
+    /// digest excludes both headers. That difference is why this is a
+    /// function and not one shared body.
+    digest: fn(&str, &[&str]) -> String,
+}
+
+/// Insert or refresh one header, dropping any duplicates of it.
+///
+/// Shared by both headers because they had drifted: the ABP writer filtered
+/// every matching line out before inserting one, while the SHA writer
+/// replaced the first match and kept the rest, so a stale duplicate survived
+/// there and not here. One body cannot drift that way again.
+fn write_header(
+    filename: &Path,
+    header: &Header,
+    use_hash: bool,
+    quiet: bool,
+    no_color: bool,
+) -> io::Result<Option<String>> {
+    let content = fs::read_to_string(filename)?;
+    if content.is_empty() {
+        return Ok(None);
+    }
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let prefix = if use_hash { "#" } else { "!" };
+
+    let lines: Vec<&str> = content.lines().collect();
+    let digest = (header.digest)(&content, &lines);
+    let new_line = format!("{} {}: {}", prefix, header.label, digest);
+
+    let existing = lines.iter().position(|l| (header.matches)(l));
+    let found = lines.iter().filter(|l| (header.matches)(l)).count();
+    let old: Option<String> = existing.and_then(|idx| {
+        lines[idx]
+            .split(':')
+            .nth(1)
+            .map(|v| v.trim().to_string())
+    });
+
+    // Settled when there is exactly one and it already carries this digest.
+    // The value is compared, not the whole line, so a list writing
+    // `!Checksum:` or `#  sha256:` is not rewritten into the canonical
+    // spelling on every run -- that would put a line in every diff for
+    // nothing. A second copy is still work to do even when the first reads
+    // right: left alone it keeps a digest that answers for nothing, and
+    // verification reads the first line and would call the file valid.
+    if found == 1 && old.as_deref() == Some(digest.as_str()) {
+        return Ok(None);
+    }
+
+    // Every matching line goes, then one is put back: at the position the
+    // first one held, or under the first line of the file, where the
+    // `[Adblock Plus 2.0]` marker sits.
+    let kept: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| !(header.matches)(l))
+        .collect();
+    let out: Vec<String> = match existing {
+        Some(_) => {
+            let at = lines
+                .iter()
+                .take_while(|l| !(header.matches)(l))
+                .count()
+                .min(kept.len());
+            let mut v: Vec<String> = kept[..at].iter().map(|l| (*l).to_string()).collect();
+            v.push(new_line.clone());
+            v.extend(kept[at..].iter().map(|l| (*l).to_string()));
+            v
+        }
+        None => {
+            let mut v: Vec<String> = Vec::with_capacity(kept.len() + 1);
+            for (i, line) in kept.iter().enumerate() {
+                v.push((*line).to_string());
+                if i == 0 {
+                    v.push(new_line.clone());
+                }
+            }
+            if kept.is_empty() {
+                v.push(new_line.clone());
+            }
+            v
+        }
+    };
+
+    let mut text = out.join(line_ending);
+    if content.ends_with('\n') {
+        text.push_str(line_ending);
+    }
+    if text == content {
+        return Ok(None);
+    }
+    fs::write(filename, &text)?;
+
+    if !quiet && found > 1 {
+        println!(
+            "Dropped {} extra {} line(s) from {}",
+            found - 1,
+            header.dropped_word,
+            filename.display()
+        );
+    }
+    if !quiet {
+        use owo_colors::OwoColorize;
+        let name = filename.display();
+        match (&old, no_color) {
+            (Some(o), true) => println!("{}: {} -> {} {}", header.label, o, digest, name),
+            (None, true) => println!("{}: {} {}", header.label, digest, name),
+            (Some(o), false) => println!(
+                "{} {} -> {} {}",
+                format!("{}:", header.label).bold(),
+                o.red(),
+                digest.green(),
+                name
+            ),
+            (None, false) => println!(
+                "{} {} {}",
+                format!("{}:", header.label).bold(),
+                digest.green(),
+                name
+            ),
+        }
+    }
+    Ok(Some(digest))
+}
+
 /// Write or refresh the `! SHA256:` header in a list.
 ///
 /// Runs before `add_checksum` where both are asked for: the ABP checksum
@@ -298,186 +436,40 @@ pub fn add_sha256_checksum(
     quiet: bool,
     no_color: bool,
 ) -> io::Result<Option<String>> {
-    let content = fs::read_to_string(filename)?;
-    if content.is_empty() {
-        return Ok(None);
-    }
-    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
-    let prefix = if use_hash { "#" } else { "!" };
-    let digest = calculate_sha256(&content);
-    let new_line = format!("{} SHA256: {}", prefix, digest);
-
-    let lines: Vec<&str> = content.lines().collect();
-    let existing = lines.iter().position(|l| is_sha256_line(l));
-    let header_count = lines.iter().filter(|l| is_sha256_line(l)).count();
-    // Settled only when there is exactly one and it already says this. A
-    // second header is work to do even when the first one is right: left
-    // alone it keeps a digest that answers for nothing, and `verify_sha256`
-    // reads the first line and would call the file valid with the stale one
-    // still in it. The ABP side has always collapsed its duplicates; this
-    // matches it rather than leaving the two headers behaving differently.
-    if let Some(idx) = existing {
-        if header_count == 1 && lines[idx] == new_line {
-            return Ok(None);
-        }
-    }
-
-    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 1);
-    match existing {
-        Some(idx) => {
-            for (i, line) in lines.iter().enumerate() {
-                if i == idx {
-                    out.push(new_line.clone());
-                } else if !is_sha256_line(line) {
-                    out.push((*line).to_string());
-                }
-            }
-        }
-        None => {
-            // After the first line, where the ABP checksum goes, so the two
-            // sit together under the `[Adblock Plus 2.0]` marker.
-            for (i, line) in lines.iter().enumerate() {
-                out.push((*line).to_string());
-                if i == 0 {
-                    out.push(new_line.clone());
-                }
-            }
-            if lines.is_empty() {
-                out.push(new_line.clone());
-            }
-        }
-    }
-    let mut text = out.join(line_ending);
-    if content.ends_with('\n') {
-        text.push_str(line_ending);
-    }
-    fs::write(filename, text)?;
-    if !quiet && header_count > 1 {
-        println!(
-            "Dropped {} extra SHA256 line(s) from {}",
-            header_count - 1,
-            filename.display()
-        );
-    }
-    if !quiet {
-        use owo_colors::OwoColorize;
-        if no_color {
-            println!("SHA256: {} {}", digest, filename.display());
-        } else {
-            println!("{} {} {}", "SHA256:".purple().bold(), digest.white().bold(), filename.display());
-        }
-    }
-    Ok(Some(digest))
+    write_header(
+        filename,
+        &Header {
+            label: "SHA256",
+            dropped_word: "SHA256",
+            matches: is_sha256_line,
+            digest: |content, _lines| calculate_sha256(content),
+        },
+        use_hash,
+        quiet,
+        no_color,
+    )
 }
 
-pub fn add_checksum(filename: &Path, use_hash: bool, quiet: bool, no_color: bool) -> io::Result<Option<String>> {
-    let content = fs::read_to_string(filename)?;
-    if content.is_empty() {
-        return Ok(None);
-    }
-
-    // Detect line ending from file
-    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
-    let prefix = if use_hash { "#" } else { "!" };
-
-    // Split into lines, find existing checksum line index
-    let lines: Vec<&str> = content.lines().collect();
-    let line_count = lines.len();
-    let checksum_idx = lines.iter().position(|line| is_checksum_line(line));
-    let checksum_lines = lines.iter().filter(|line| is_checksum_line(line)).count();
-
-    // Extract old checksum for display
-    let old_checksum: Option<String> = checksum_idx.and_then(|idx| {
-        lines[idx].split(':')
-            .nth(1)
-            .map(|s| s.trim().to_string())
-    });
-
-    // Build content without checksum for hashing
-    let mut without_checksum: Vec<&str> = Vec::with_capacity(line_count);
-    without_checksum.extend(lines.iter()
-        .copied()
-        .filter(|line| !is_checksum_line(line)));
-
-    let checksum = calculate_checksum(&hash_input(&content, &lines));
-    let checksum_line = format!("{} Checksum: {}", prefix, checksum);
-
-    // Check if checksum would be unchanged. A second checksum line is itself
-    // something to put right, so a file holding one is not left alone however
-    // correct the first reads.
-    if let Some(_idx) = checksum_idx {
-        // The value, compared exactly, rather than asking whether the line
-        // ends with it. A line whose value merely ends with the right digest
-        // -- `! Checksum: Xw7dGp...` for a correct `w7dGp...`, a stray
-        // character from a bad edit or a merge -- answered yes here, so FOP
-        // reported the checksum invalid, said it was fixing it, and wrote
-        // nothing. `--validate-checksum` and `--validate-checksum-and-fix`
-        // disagreed about the same file. Spacing variants still settle
-        // without a write, because the value is extracted and trimmed.
-        if checksum_lines == 1 && old_checksum.as_deref() == Some(checksum.as_str()) {
-            return Ok(None);
-        }
-    }
-
-    // Build result - either replace existing or insert new
-    let result_lines: Vec<String> = if let Some(idx) = checksum_idx {
-        // The checksum goes back where the first one was, and any further
-        // checksum lines go: a list carries one checksum, and a second line
-        // left behind is a wrong one left behind, which validators and
-        // readers alike have to guess about. `idx` indexes the filtered list
-        // too, every line before the first checksum line being kept.
-        let mut result: Vec<String> = Vec::with_capacity(without_checksum.len() + 1);
-        result.extend(without_checksum[..idx].iter().map(|line| line.to_string()));
-        result.push(checksum_line.clone());
-        result.extend(without_checksum[idx..].iter().map(|line| line.to_string()));
-        result
-    } else {
-        // Insert checksum after line 1 (matches Perl: $data =~ s/(\r?\n)/$1! Checksum: $checksum$1/)
-        let mut result: Vec<String> = Vec::with_capacity(without_checksum.len() + 1);
-        for (i, line) in without_checksum.iter().enumerate() {
-            result.push(line.to_string());
-            if i == 0 {
-                result.push(checksum_line.clone());
-            }
-        }
-        result
-    };
-
-    let mut result = result_lines.join(line_ending);
-    if content.ends_with('\n') || content.ends_with("\r\n") {
-        result.push_str(line_ending);
-    }
-
-    // Only write if changed
-    if result == content {
-        return Ok(None);
-    }
-
-    fs::write(filename, &result)?;
-
-    if !quiet && checksum_lines > 1 {
-        println!(
-            "Dropped {} extra checksum line(s) from {}",
-            checksum_lines - 1,
-            filename.display()
-        );
-    }
-
-    if !quiet {
-        if no_color {
-            if let Some(ref old) = old_checksum {
-                println!("Checksum: {} -> {} {}", old, checksum, filename.display());
-            } else {
-                println!("Checksum: {} {}", checksum, filename.display());
-            }
-        } else if let Some(ref old) = old_checksum {
-            println!("{} {} -> {} {}", "Checksum:".bold(), old.red(), checksum.green(), filename.display());
-        } else {
-            println!("{} {} {}", "Checksum:".bold(), checksum.green(), filename.display());
-        }
-    }
-
-    Ok(Some(checksum))
+/// Insert or refresh the `! Checksum:` header: the ABP checksum every
+/// filter-list consumer validates.
+pub fn add_checksum(
+    filename: &Path,
+    use_hash: bool,
+    quiet: bool,
+    no_color: bool,
+) -> io::Result<Option<String>> {
+    write_header(
+        filename,
+        &Header {
+            label: "Checksum",
+            dropped_word: "checksum",
+            matches: is_checksum_line,
+            digest: |content, lines| calculate_checksum(&hash_input(content, lines)),
+        },
+        use_hash,
+        quiet,
+        no_color,
+    )
 }
 
 #[cfg(test)]
