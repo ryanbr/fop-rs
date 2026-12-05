@@ -271,6 +271,10 @@ validate-checksum-and-fix =
 # `add-sha256-checksum = true` under a [filename] section
 add-sha256-checksum =
 
+# A key below that names no files covers no files. On the command line the
+# same options read an empty value as every file -- `--add-checksum=` covers
+# the whole tree -- so a key left empty here is a placeholder, not a wildcard.
+
 # Add or update the checksum, and the 'Last modified' header, in named files
 # (comma-separated). These take FILE NAMES here, not true/false: a bare
 # `add-checksum = true` names a file called "true" and does nothing. Use a

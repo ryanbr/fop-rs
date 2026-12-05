@@ -720,3 +720,159 @@ fn a_sha_only_run_warns_that_it_staled_the_checksum() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A value-taking option typed without its value says what it needs.
+/// `--add-sha256-checksum` on its own answered `Unknown option`, one line
+/// after `--help` had printed that very option -- a message that reads as a
+/// contradiction and sends you looking for a typo that is not there.
+#[test]
+fn a_value_option_without_its_value_says_what_it_needs() {
+    let dir = scratch("bare-value-option");
+    std::fs::write(dir.join("l.txt"), "[Adblock Plus 2.0]\n! Title: t\na.com##.ad\n").unwrap();
+    let run = |arg: &str| -> String {
+        let out = fop()
+            .current_dir(&dir)
+            .arg("--no-commit")
+            .arg(arg)
+            .arg(".")
+            .output()
+            .expect("failed to run fop");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+
+    for opt in [
+        "--add-sha256-checksum",
+        "--add-checksum",
+        "--validate-checksum",
+        "--add-timestamp",
+    ] {
+        let log = run(opt);
+        assert!(
+            log.contains("needs a value"),
+            "{} still answers as if it did not exist: {}",
+            opt,
+            log
+        );
+        assert!(
+            !log.contains("Unknown option"),
+            "{} is a known option: {}",
+            opt,
+            log
+        );
+    }
+
+    // An option that really does not exist still says so.
+    let bogus = run("--no-such-option");
+    assert!(bogus.contains("Unknown option"), "{}", bogus);
+    assert!(!bogus.contains("needs a value"), "{}", bogus);
+
+    // And the `=` form is untouched.
+    let ok = fop()
+        .current_dir(&dir)
+        .arg("--no-commit")
+        .arg("--add-sha256-checksum=l.txt")
+        .arg(".")
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    assert!(std::fs::read_to_string(dir.join("l.txt")).unwrap().contains("! SHA256: "));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--add-checksum=` with nothing after it covers every file -- the empty
+/// entry matches any path -- and workflows in the wild rely on it. The SHA
+/// option filtered its empty entry away and so did nothing at all, and the
+/// `validate-*` config keys had the same gap against their command-line
+/// forms. Sibling options have to mean the same thing by the same spelling.
+#[test]
+fn an_empty_file_list_covers_every_file() {
+    let dir = scratch("empty-file-list");
+    let seed = || {
+        std::fs::write(dir.join("one.txt"), "[Adblock Plus 2.0]\n! Title: a\na.com##.ad\n").unwrap();
+        std::fs::write(dir.join("two.txt"), "[Adblock Plus 2.0]\n! Title: b\nb.com##.ad\n").unwrap();
+        let _ = std::fs::remove_file(dir.join(".fopconfig"));
+    };
+    let run = |args: &[&str]| {
+        let mut c = fop();
+        c.current_dir(&dir).arg("--no-commit");
+        for a in args {
+            c.arg(a);
+        }
+        c.arg(".").output().expect("failed to run fop");
+    };
+    let count = |name: &str, header: &str| -> usize {
+        std::fs::read_to_string(dir.join(name))
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with(header))
+            .count()
+    };
+
+    // The established option, for the behaviour being matched.
+    seed();
+    run(&["--add-checksum="]);
+    assert_eq!(count("one.txt", "! Checksum:"), 1);
+    assert_eq!(count("two.txt", "! Checksum:"), 1, "the empty list missed a file");
+
+    // The SHA option, by the same spelling.
+    seed();
+    run(&["--add-sha256-checksum="]);
+    assert_eq!(count("one.txt", "! SHA256:"), 1, "an empty list wrote nothing");
+    assert_eq!(count("two.txt", "! SHA256:"), 1, "an empty list wrote nothing");
+
+    // A config key present but empty covers NOTHING, unlike the command
+    // line. The documented example config lists these keys empty as
+    // placeholders; read as "every file" it wrote a checksum into every list
+    // in the tree, and with `validate-checksum =` beside it failed the run.
+    seed();
+    std::fs::write(
+        dir.join(".fopconfig"),
+        "add-checksum =\nadd-sha256-checksum =\nvalidate-checksum =\nadd-timestamp =\n",
+    )
+    .unwrap();
+    let out = {
+        let mut c = fop();
+        c.current_dir(&dir).arg("--no-commit").arg(".").output().unwrap()
+    };
+    assert!(out.status.success(), "empty placeholder keys failed the run");
+    assert_eq!(count("one.txt", "! SHA256:"), 0, "an empty config key wrote anyway");
+    assert_eq!(count("one.txt", "! Checksum:"), 0, "an empty config key wrote anyway");
+    assert_eq!(count("two.txt", "! Checksum:"), 0, "an empty config key wrote anyway");
+
+    // A named file in the config still works.
+    seed();
+    std::fs::write(dir.join(".fopconfig"), "add-sha256-checksum = one.txt\n").unwrap();
+    run(&[]);
+    assert_eq!(count("one.txt", "! SHA256:"), 1, "a named config key wrote nothing");
+    assert_eq!(count("two.txt", "! SHA256:"), 0);
+
+    // A trailing comma names one file, not every file.
+    seed();
+    run(&["--add-checksum=one.txt,"]);
+    assert_eq!(count("one.txt", "! Checksum:"), 1);
+    assert_eq!(
+        count("two.txt", "! Checksum:"),
+        0,
+        "a trailing comma widened one file to the whole tree"
+    );
+
+    // A named file still scopes to that file.
+    seed();
+    run(&["--add-sha256-checksum=one.txt"]);
+    assert_eq!(count("one.txt", "! SHA256:"), 1);
+    assert_eq!(count("two.txt", "! SHA256:"), 0, "a named file leaked to another");
+
+    // And an absent key covers nothing.
+    seed();
+    std::fs::write(dir.join(".fopconfig"), "quiet = false\n").unwrap();
+    run(&[]);
+    assert_eq!(count("one.txt", "! SHA256:"), 0);
+    assert_eq!(count("one.txt", "! Checksum:"), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

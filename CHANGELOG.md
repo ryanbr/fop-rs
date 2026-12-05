@@ -24,6 +24,34 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   other way round, the checksum describes the file as it was. One upshot is
   that tampering with the SHA line already breaks the ABP checksum.
 
+- Fixed: a `.fopconfig` key that names no files now covers no files. The
+  documented example config lists `add-checksum =`, `add-timestamp =`,
+  `validate-checksum =` and the rest empty, as placeholders -- and an empty
+  value was read as "every file", because the empty entry matches any path.
+  Copying the documented example therefore wrote a checksum into every list
+  in the tree, and once `validate-checksum =` was beside it, failed the run
+  outright. Typing `--add-checksum=` on the command line is an act and still
+  covers everything, which published workflows rely on; leaving a key empty
+  in a config is the absence of one.
+
+- Fixed: a trailing comma in a file list named one file, not every file.
+  `--add-checksum=easylist.txt,` split into `easylist.txt` and an empty
+  entry, and the empty entry matched every path, so one named list quietly
+  became the whole tree. A typo away in any config.
+
+  Both readings now live in one place, so the command line and the config
+  file cannot drift apart again -- which is how `add-sha256-checksum` and the
+  `validate-*` keys came to mean the opposite of their own flags.
+
+- An option that takes a value, typed without one, says so. All 30 of them
+  answered `Unknown option: --add-sha256-checksum` -- one line after `--help`
+  had printed that very option, so the message read as a contradiction and
+  sent you hunting for a typo that was not there. It now reads `Option
+  --add-sha256-checksum needs a value, as `--add-sha256-checksum=...`.` An
+  option that really does not exist still says `Unknown option`. A test ties
+  the list to what the parser matches, so it cannot drift as options are
+  added.
+
 - `--fix-typos` catches a repeated anchor: `||||cdn.example.com/path` becomes
   `||cdn.example.com/path`. `||` anchors a host name and `|` the start of a
   URL, so a third pipe anchors nothing and the rule matches no address --

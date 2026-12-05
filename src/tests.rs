@@ -7627,6 +7627,7 @@ fn test_the_known_config_keys_match_what_is_read() {
     for pat in [
         "parse_bool(&config, \"",
         "parse_list(&config, \"",
+        "parse_file_list(&config, \"",
         "parse_extensions(&config, \"",
         "parse_comment_chars(&config, \"",
         "config .get(\"",
@@ -8284,4 +8285,50 @@ fn test_the_sha256_header_keeps_the_shape_of_the_file() {
     assert_eq!(verify_sha256(&empty).unwrap(), ChecksumResult::Missing);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every option the parser matches as `--name=` is in `VALUE_OPTIONS`, and
+/// nothing else is. The table exists so that typing such an option without
+/// its value says so instead of `Unknown option`; a table that drifts from
+/// the parser would send that message back to being wrong for whichever
+/// option was added or removed.
+#[test]
+fn test_every_value_taking_option_is_listed() {
+    let src = include_str!("main.rs");
+    let mut parsed: Vec<String> = Vec::new();
+    for (_, [name]) in src
+        .match_indices("arg.starts_with(\"--")
+        .filter_map(|(i, _)| {
+            let rest = &src[i + "arg.starts_with(\"".len()..];
+            let end = rest.find("=\")")?;
+            let name = &rest[..end];
+            if name.contains('"') || name.contains(' ') {
+                return None;
+            }
+            Some(((), [name.to_string()]))
+        })
+    {
+        parsed.push(name);
+    }
+    parsed.sort();
+    parsed.dedup();
+    assert!(parsed.len() > 10, "found too few: {:?}", parsed);
+
+    // Options that also mean something bare are deliberately absent: the
+    // message would otherwise tell you a value is required where it is not.
+    parsed.retain(|p| !crate::BARE_FORM_OK.contains(&p.as_str()));
+
+    let listed: Vec<String> = crate::VALUE_OPTIONS.iter().map(|s| s.to_string()).collect();
+    let missing: Vec<&String> = parsed.iter().filter(|p| !listed.contains(p)).collect();
+    assert!(
+        missing.is_empty(),
+        "options the parser takes a value for, absent from VALUE_OPTIONS: {:?}",
+        missing
+    );
+    let stale: Vec<&String> = listed.iter().filter(|l| !parsed.contains(l)).collect();
+    assert!(
+        stale.is_empty(),
+        "VALUE_OPTIONS names the parser no longer matches: {:?}",
+        stale
+    );
 }

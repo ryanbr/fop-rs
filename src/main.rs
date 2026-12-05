@@ -835,6 +835,56 @@ pub(crate) fn clamp_rule_floor(value: &str) -> Option<usize> {
     value.trim().parse::<usize>().ok().map(|n| n.min(64))
 }
 
+/// The options that carry a value, as the parser matches them: `--name=`.
+///
+/// Kept so that typing one without its value says so. `--add-sha256-checksum`
+/// on its own answered `Unknown option`, which is not true -- the option is
+/// known, its value is missing -- and `--help` had just printed the option a
+/// line earlier, so the message read as a contradiction.
+/// Options that take a value but also mean something on their own, so
+/// `VALUE_OPTIONS` must not claim they need one: `--benchmark` runs a default
+/// number of rounds, `--check-file` checks the whole location, `--create-pr`
+/// opens one for the current branch, `--output-diff` writes beside each file,
+/// `--parse-adguard` applies to every file. Their bare forms are matched
+/// earlier than the value check, so the behaviour holds either way -- this
+/// list is what keeps the table honest if those arms ever move.
+#[cfg(test)]
+pub(crate) const BARE_FORM_OK: [&str; 5] = [
+    "--benchmark",
+    "--check-file",
+    "--create-pr",
+    "--output-diff",
+    "--parse-adguard",
+];
+
+pub(crate) const VALUE_OPTIONS: [&str; 25] = [
+    "--add-checksum",
+    "--add-sha256-checksum",
+    "--add-timestamp",
+    "--check-banned-list",
+    "--comments",
+    "--commit-mask",
+    "--commit-mask-exempt-hosts",
+    "--commit-mask-users",
+    "--commit-url-template",
+    "--config-file",
+    "--file-extensions",
+    "--git-binary",
+    "--git-message",
+    "--git-pr-branch",
+    "--history",
+    "--ignore-all-but",
+    "--ignoredirs",
+    "--ignorefiles",
+    "--localhost-files",
+    "--min-rule-length",
+    "--pr-url-template",
+    "--threads",
+    "--validate-checksum",
+    "--validate-checksum-and-fix",
+    "--warning-output",
+];
+
 /// Every key `.fopconfig` understands outside a `[filename]` section.
 ///
 /// Here so a misspelling can be reported rather than ignored: a config is
@@ -1039,6 +1089,45 @@ fn parse_bool(config: &HashMap<String, String>, key: &str, default: bool) -> boo
 }
 
 /// Parse string list from config (comma-separated)
+/// A file list as these options take it on the command line: names
+/// separated by commas, or nothing at all to mean every file.
+///
+/// `--add-checksum=` with no value covers the whole tree, which published
+/// lists rely on, and the empty entry is what matches every path. It is
+/// produced only when the entire value is empty: left to fall out of the
+/// split, a trailing comma -- `--add-checksum=easylist.txt,` -- quietly
+/// widened one named file to everything.
+fn file_list(raw: &str) -> Vec<String> {
+    if raw.trim().is_empty() {
+        return vec![String::new()];
+    }
+    raw.split(',')
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .collect()
+}
+
+/// The same list from a config file, where an empty value means *no* files.
+///
+/// Deliberately not the command line's reading. Typing `--add-checksum=` is
+/// an act; leaving `add-checksum =` in a config is the absence of one, and
+/// the documented example config lists these keys empty precisely as
+/// placeholders. Read as "every file", that example wrote a checksum into
+/// every list in the tree -- and with `validate-checksum =` beside it, failed
+/// the run outright. A key that names nothing now covers nothing.
+fn parse_file_list(config: &HashMap<String, String>, key: &str) -> Vec<String> {
+    config
+        .get(key)
+        .map(|v| {
+            v.split(',')
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+
 fn parse_list(config: &HashMap<String, String>, key: &str) -> Vec<String> {
     config
         .get(key)
@@ -1270,12 +1359,10 @@ impl Args {
             help: false,
             version: false,
             add_timestamp: parse_list(&config, "add-timestamp"),
-            validate_checksum: parse_list(&config, "validate-checksum"),
-            validate_checksum_and_fix: parse_list(&config, "validate-checksum-and-fix"),
-            add_sha256_checksum: parse_list(&config, "add-sha256-checksum"),
-            add_checksum: config.get("add-checksum")
-                .map(|s| s.split(',').map(|f| f.trim().to_string()).collect())
-                .unwrap_or_default(),
+            validate_checksum: parse_file_list(&config, "validate-checksum"),
+            validate_checksum_and_fix: parse_file_list(&config, "validate-checksum-and-fix"),
+            add_sha256_checksum: parse_file_list(&config, "add-sha256-checksum"),
+            add_checksum: parse_file_list(&config, "add-checksum"),
             git_binary: config.get("git-binary").cloned(),
             benchmark: false,
             benchmark_runs: 5,
@@ -1451,24 +1538,13 @@ impl Args {
                 }
                 "--auto-fix" => args.auto_fix = true,
                 _ if arg.starts_with("--add-timestamp=") => {
-                    args.add_timestamp = arg.trim_start_matches("--add-timestamp=")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect();
+                    args.add_timestamp = file_list(arg.trim_start_matches("--add-timestamp="));
                 }
                 _ if arg.starts_with("--add-sha256-checksum=") => {
-                    args.add_sha256_checksum = arg
-                        .trim_start_matches("--add-sha256-checksum=")
-                        .split(',')
-                        .map(|f| f.trim().to_string())
-                        .filter(|f| !f.is_empty())
-                        .collect();
+                    args.add_sha256_checksum = file_list(arg.trim_start_matches("--add-sha256-checksum="));
                 }
                 _ if arg.starts_with("--add-checksum=") => {
-                    args.add_checksum = arg.trim_start_matches("--add-checksum=")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect();
+                    args.add_checksum = file_list(arg.trim_start_matches("--add-checksum="));
                 }
                 "--ignore-config" => {} // Already handled early
                 _ if arg.starts_with("--check-file=") => {
@@ -1534,19 +1610,21 @@ impl Args {
                     args.git_message = Some(arg.trim_start_matches("--git-message=").to_string());
                 }
                 _ if arg.starts_with("--validate-checksum=") => {
-                    args.validate_checksum = arg.trim_start_matches("--validate-checksum=")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect();
+                    args.validate_checksum = file_list(arg.trim_start_matches("--validate-checksum="));
                 }
                 _ if arg.starts_with("--validate-checksum-and-fix=") => {
-                    args.validate_checksum_and_fix = arg.trim_start_matches("--validate-checksum-and-fix=")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect();
+                    args.validate_checksum_and_fix = file_list(arg.trim_start_matches("--validate-checksum-and-fix="));
                 }
                 _ if arg.starts_with("--git-binary=") => {
                     args.git_binary = Some(arg.trim_start_matches("--git-binary=").to_string());
+                }
+                _ if VALUE_OPTIONS.contains(&arg.as_str()) => {
+                    eprintln!(
+                        "Option {} needs a value, as `{}=...`. See --help for what it takes.",
+                        arg, arg
+                    );
+                    eprintln!("Use --help for usage information");
+                    std::process::exit(1);
                 }
                 _ if arg.starts_with('-') => {
                     eprintln!("Unknown option: {}", arg);
