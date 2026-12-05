@@ -24,6 +24,20 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   other way round, the checksum describes the file as it was. One upshot is
   that tampering with the SHA line already breaks the ABP checksum.
 
+- `--fix-typos` catches a repeated anchor: `||||cdn.example.com/path` becomes
+  `||cdn.example.com/path`. `||` anchors a host name and `|` the start of a
+  URL, so a third pipe anchors nothing and the rule matches no address --
+  it blocks nothing, silently, and the line is otherwise unremarkable enough
+  that a list run never mentioned it. Typed by hand, from one key too many on
+  a rule meant to carry `||`.
+
+  Only the anchor at the start of the pattern, after an `@@` where there is
+  one. A `|` run inside the options is the author's business: a `domain=`
+  separator or part of a `$replace=` expression is left alone, as is a
+  pattern with no address in it. Not one line in easylist, uAssets or
+  AdGuard's filters starts with three anchors, and the rule makes no claim
+  across those 377 files.
+
 - `validate-checksum` and `validate-checksum-and-fix` are settings now, in
   both forms the other checksum options have: a global list of files, or
   `= true` under a `[filename]` section. They were command-line only, so a

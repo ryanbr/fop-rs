@@ -305,6 +305,48 @@ fn fix_double_separator(line: &str) -> Option<Typo> {
     })
 }
 
+/// Repeated anchors at the start of a network rule (`||||example.com^`).
+///
+/// `||` anchors a host name and `|` the start of a URL, so a third pipe
+/// anchors nothing: the rule matches no address and silently blocks nothing.
+/// Typed by hand -- an extra keypress on a rule that was meant to carry `||`
+/// -- and nothing in a list run said so, because the line is syntactically
+/// unremarkable. Not one line in easylist, uAssets or AdGuard's filters
+/// starts with three, so there is no legitimate form to protect.
+///
+/// Only at the start, and only the anchor: `|` separates a `domain=` list and
+/// appears inside `$replace=` expressions, where a run of them is the
+/// author's business. A regex rule needs no guard here -- its body starts
+/// with `/`, so the anchor count is zero.
+fn fix_repeated_anchor(line: &str) -> Option<Typo> {
+    // `@@` opens an exception rule; the anchor follows it.
+    let (prefix, rest) = if let Some(r) = line.strip_prefix("@@") {
+        (2, r)
+    } else {
+        (0, line)
+    };
+    let pipes = rest.bytes().take_while(|b| *b == b'|').count();
+    if pipes < 3 {
+        return None;
+    }
+    // What follows has to look like an address, or this is not a rule whose
+    // anchor was mistyped.
+    let body = &rest[pipes..];
+    if body.is_empty()
+        || body.bytes().any(|b| b.is_ascii_whitespace())
+        || !body.bytes().any(|b| b == b'.' || b == b'/')
+    {
+        return None;
+    }
+    Some(Typo {
+        fixed: format!("{}||{}", &line[..prefix], body),
+        description: Cow::Owned(format!(
+            "Repeated anchor ({} -> ||)",
+            "|".repeat(pipes)
+        )),
+    })
+}
+
 /// Wrong domain separator, in the options where a `domain=` list lives.
 ///
 /// The `|` alternative in the pattern is there to continue a list --
@@ -352,6 +394,9 @@ pub fn detect_typo(line: &str) -> Option<Typo> {
         || line.contains("$domain=")
         || line.contains(",domain=")
     {
+        if let Some(typo) = fix_repeated_anchor(line) {
+            return Some(typo);
+        }
         // Check for $ typos (literal match) then regex-based checks
         if let Some(typo) = try_fix_literal(line, "$$$domain=", "$domain=", "Triple $ ($$$ -> $)") {
             return Some(typo);
@@ -516,6 +561,57 @@ mod tests {
 
         let typo = detect_typo("domain#+js(aopr)").unwrap();
         assert_eq!(typo.fixed, "domain##+js(aopr)");
+    }
+
+    #[test]
+    fn test_repeated_anchor() {
+        // `||` anchors a host, `|` a URL start; a third anchors nothing, so
+        // the rule matches no address at all.
+        assert_eq!(
+            detect_typo("||||cdn.jsdelivr.net/npm/vanilla-cookieconsent@")
+                .unwrap()
+                .fixed,
+            "||cdn.jsdelivr.net/npm/vanilla-cookieconsent@"
+        );
+        assert_eq!(detect_typo("|||example.com^").unwrap().fixed, "||example.com^");
+        assert_eq!(
+            detect_typo("||||foo.com^$third-party").unwrap().fixed,
+            "||foo.com^$third-party"
+        );
+        assert_eq!(detect_typo("|||bar.com##.ad").unwrap().fixed, "||bar.com##.ad");
+        // The anchor follows `@@` on an exception rule.
+        assert_eq!(detect_typo("@@|||allow.com^").unwrap().fixed, "@@||allow.com^");
+        assert_eq!(
+            detect_typo("|||example.com^").unwrap().description,
+            "Repeated anchor (||| -> ||)"
+        );
+
+        // The legitimate forms, left alone.
+        assert!(detect_typo("||example.com^").is_none());
+        assert!(detect_typo("|https://example.com^").is_none());
+        assert!(detect_typo("@@||example.com^").is_none());
+        // A `|` run inside the options, where it is the author's business: a
+        // `domain=` list separator, or part of a replace expression.
+        assert!(detect_typo("||y.com^$domain=a.com|b.com").is_none());
+        assert_ne!(
+            detect_typo("||x.com^$replace=/a|||b/c/")
+                .map(|t| t.fixed)
+                .unwrap_or_else(|| "||x.com^$replace=/a|||b/c/".to_string()),
+            "||x.com^$replace=/a||b/c/"
+        );
+        // A regex rule's pipes belong to the expression.
+        assert!(detect_typo(r"/banner\|\|\|ad/").is_none());
+        // Nothing that looks like an address: not a rule whose anchor slipped.
+        assert!(detect_typo("|||").is_none());
+        assert!(detect_typo("||| some prose").is_none());
+        // Whitespace means it is not a pattern, even with an address in it: a
+        // URL pattern spells a space `%20`.
+        assert!(detect_typo("||| some.prose here").is_none());
+        assert!(detect_typo("|||| a.com and b.com").is_none());
+        // No dot and no slash: nothing in it is an address, so the anchor is
+        // not what went wrong.
+        assert!(detect_typo("|||localhost").is_none());
+        assert!(detect_typo("|||abc").is_none());
     }
 
     #[test]
