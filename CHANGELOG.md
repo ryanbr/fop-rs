@@ -24,6 +24,17 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   other way round, the checksum describes the file as it was. One upshot is
   that tampering with the SHA line already breaks the ABP checksum.
 
+- `validate-checksum` and `validate-checksum-and-fix` are settings now, in
+  both forms the other checksum options have: a global list of files, or
+  `= true` under a `[filename]` section. They were command-line only, so a
+  repo could keep `add-checksum` in `.fopconfig` but had to pass its checking
+  by hand every time.
+
+  The named-list and per-file forms are decided in one place for every option
+  that has both, rather than per pass. A pass gated on the named list alone
+  never ran for a file whose section asked for it -- which is the bug
+  `add-checksum` had.
+
 - Fixed: `--check-file=` now validates and repairs the file it was given.
   `--validate-checksum-and-fix=` reported a checksum invalid and left it that
   way, because the repair pass lives in the directory walk that this mode

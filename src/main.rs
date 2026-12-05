@@ -599,7 +599,12 @@ fn validate_one(path: &Path, quiet: bool) -> bool {
 /// hashed, and the verdict printed: a planted `easylist.txt -> ~/.ssh/id_rsa`
 /// would report whether that file exists, and the checksum of its contents if
 /// it happened to carry a `! Checksum:` line.
-fn validate_named_checksums(locations: &[PathBuf], named: &[String], quiet: bool) -> bool {
+fn validate_named_checksums(
+    locations: &[PathBuf],
+    named: &[String],
+    quiet: bool,
+    file_overrides: &ahash::AHashMap<String, FileOverrides>,
+) -> bool {
     let mut any_failed = false;
     for location in locations {
         let root = canonical_root(location);
@@ -609,10 +614,7 @@ fn validate_named_checksums(locations: &[PathBuf], named: &[String], quiet: bool
             .filter(|e| entry_is_file(e, &root))
         {
             let path = entry.path();
-            let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-
-            if (named.iter().any(|f| filename == f.as_str())
-                || named.iter().any(|f| path.ends_with(f.as_str())))
+            if file_wanted(path, named, file_overrides, |o| o.validate_checksum)
                 && validate_one(path, quiet)
             {
                 any_failed = true;
@@ -667,6 +669,8 @@ struct FileOverrides {
     localhost: Option<bool>,
     add_checksum: Option<bool>,
     add_sha256_checksum: Option<bool>,
+    validate_checksum: Option<bool>,
+    validate_checksum_and_fix: Option<bool>,
     add_timestamp: Option<bool>,
     no_ubo_convert: Option<bool>,
     no_drop_covered_domains: Option<bool>,
@@ -738,6 +742,34 @@ fn file_named(path: &Path, named: &[String]) -> bool {
 /// for the text before it -- invalid, silently, in the published list.
 /// EasyListHebrew escaped it only by calling `--add-checksum=` again in their
 /// workflow.
+/// Whether a pass has any work: a file named on the command line or in the
+/// global key, or a `[filename]` section asking for it. A pass gated on the
+/// named list alone never ran for a file whose section asked -- the bug that
+/// `add-checksum` had -- so every option with both forms uses this.
+fn pass_wanted(
+    named: &[String],
+    file_overrides: &ahash::AHashMap<String, FileOverrides>,
+    pick: impl Fn(&FileOverrides) -> Option<bool>,
+) -> bool {
+    !named.is_empty() || file_overrides.values().any(|o| pick(o) == Some(true))
+}
+
+/// Whether this file is the one asked for, by either form.
+fn file_wanted(
+    path: &Path,
+    named: &[String],
+    file_overrides: &ahash::AHashMap<String, FileOverrides>,
+    pick: impl Fn(&FileOverrides) -> Option<bool>,
+) -> bool {
+    file_named(path, named)
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| file_overrides.get(n))
+            .and_then(pick)
+            == Some(true)
+}
+
 fn checksum_pass_wanted(
     named: &[String],
     file_overrides: &ahash::AHashMap<String, FileOverrides>,
@@ -769,10 +801,12 @@ pub(crate) fn clamp_rule_floor(value: &str) -> Option<usize> {
 /// `test_the_known_config_keys_match_what_is_read`, which pulls the keys out
 /// of this file's own source and compares, so adding a setting without listing
 /// it here fails the suite.
-pub(crate) const KNOWN_CONFIG_KEYS: [&str; 63] = [
+pub(crate) const KNOWN_CONFIG_KEYS: [&str; 65] = [
     "abp-convert",
     "add-checksum",
     "add-sha256-checksum",
+    "validate-checksum",
+    "validate-checksum-and-fix",
     "add-timestamp",
     "adguard-convert",
     "alt-sort",
@@ -845,6 +879,8 @@ fn apply_file_override(entry: &mut FileOverrides, key: &str, value: &str) -> boo
         "localhost" => entry.localhost = Some(b),
         "add-checksum" => entry.add_checksum = Some(b),
         "add-sha256-checksum" => entry.add_sha256_checksum = Some(b),
+        "validate-checksum" => entry.validate_checksum = Some(b),
+        "validate-checksum-and-fix" => entry.validate_checksum_and_fix = Some(b),
         "add-timestamp" => entry.add_timestamp = Some(b),
         "no-ubo-convert" => entry.no_ubo_convert = Some(b),
         "no-drop-covered-domains" => entry.no_drop_covered_domains = Some(b),
@@ -1191,8 +1227,8 @@ impl Args {
             help: false,
             version: false,
             add_timestamp: parse_list(&config, "add-timestamp"),
-            validate_checksum: Vec::new(),
-            validate_checksum_and_fix: Vec::new(),
+            validate_checksum: parse_list(&config, "validate-checksum"),
+            validate_checksum_and_fix: parse_list(&config, "validate-checksum-and-fix"),
             add_sha256_checksum: parse_list(&config, "add-sha256-checksum"),
             add_checksum: config.get("add-checksum")
                 .map(|s| s.split(',').map(|f| f.trim().to_string()).collect())
@@ -1747,6 +1783,8 @@ impl Args {
                 if let Some(v) = overrides.localhost { println!("    localhost = {}", v); }
                 if let Some(v) = overrides.add_checksum { println!("    add-checksum = {}", v); }
                 if let Some(v) = overrides.add_sha256_checksum { println!("    add-sha256-checksum = {}", v); }
+                if let Some(v) = overrides.validate_checksum { println!("    validate-checksum = {}", v); }
+                if let Some(v) = overrides.validate_checksum_and_fix { println!("    validate-checksum-and-fix = {}", v); }
                 if let Some(v) = overrides.add_timestamp { println!("    add-timestamp = {}", v); }
                 if let Some(v) = overrides.no_ubo_convert { println!("    no-ubo-convert = {}", v); }
                 if let Some(v) = overrides.no_drop_covered_domains { println!("    no-drop-covered-domains = {}", v); }
@@ -3265,16 +3303,17 @@ fn process_location(
 
 
     // Validate and fix checksums (after sorting, before commit)
-    if !sort_config.dry_run && !validate_checksum_and_fix.is_empty() {
+    if !sort_config.dry_run
+        && pass_wanted(validate_checksum_and_fix, file_overrides, |o| {
+            o.validate_checksum_and_fix
+        })
+    {
         for entry in &entries {
             if entry_is_file(entry, &root) {
                 let path = entry.path();
-                let filename = path.file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("");
-                if validate_checksum_and_fix.iter().any(|f| filename == f.as_str())
-                    || validate_checksum_and_fix.iter().any(|f| path.ends_with(f.as_str()))
-                {
+                if file_wanted(path, validate_checksum_and_fix, file_overrides, |o| {
+                    o.validate_checksum_and_fix
+                }) {
                     let is_localhost = is_localhost_file(path, localhost, localhost_files);
                     fix_one(path, is_localhost, quiet, no_color);
                 }
@@ -3881,8 +3920,13 @@ fn main() {
     // working directory, so the walk would find that file again and report
     // every verdict twice.
     if args.check_file.is_none()
-        && !args.validate_checksum.is_empty()
-        && validate_named_checksums(&locations, &args.validate_checksum, args.quiet)
+        && pass_wanted(&args.validate_checksum, &args.file_overrides, |o| o.validate_checksum)
+        && validate_named_checksums(
+            &locations,
+            &args.validate_checksum,
+            args.quiet,
+            &args.file_overrides,
+        )
     {
         std::process::exit(1);
     }
@@ -3991,7 +4035,10 @@ fn main() {
         // checksum no longer matched, while the same options on a directory
         // reported it and exited 1. Before the sort and exiting the same way,
         // so a bad checksum is not quietly replaced by a fresh one.
-        if file_named(file_path, &args.validate_checksum) && validate_one(file_path, args.quiet) {
+        if file_wanted(file_path, &args.validate_checksum, &args.file_overrides, |o| {
+            o.validate_checksum
+        }) && validate_one(file_path, args.quiet)
+        {
             std::process::exit(1);
         }
 
@@ -4092,7 +4139,11 @@ fn main() {
         }
 
         // And the repair pass, after the two that write, as on a directory.
-        if !check_file_config.dry_run && file_named(file_path, &args.validate_checksum_and_fix) {
+        if !check_file_config.dry_run
+            && file_wanted(file_path, &args.validate_checksum_and_fix, &args.file_overrides, |o| {
+                o.validate_checksum_and_fix
+            })
+        {
             let is_localhost = is_localhost_file(file_path, args.localhost, &args.localhost_files);
             fix_one(file_path, is_localhost, args.quiet, args.no_color);
         }

@@ -253,6 +253,17 @@ parse-adguard-files =
 # Parse AdGuard extended CSS (#$?#, #@$?#, $$, $@$) in every file
 parse-adguard = false
 
+# Check the checksum and `! SHA256:` header of named files (comma-separated)
+# and exit 1 if either does not match. The per-file form is
+# `validate-checksum = true` under a [filename] section
+validate-checksum =
+
+# As above, but rewrite whichever header is wrong instead of failing. The SHA
+# is repaired first, since the ABP checksum covers that line. Neither mode
+# adds a header a list does not have. Per-file: `validate-checksum-and-fix =
+# true` under a [filename] section
+validate-checksum-and-fix =
+
 # Add a `! SHA256:` header to named files (comma-separated), beside the ABP
 # checksum rather than instead of it -- the ABP line stays MD5, which is what
 # Adblock Plus validates. Written before the checksum, since the ABP digest
@@ -399,7 +410,7 @@ add-checksum = true
 add-timestamp = true
 ```
 
-Supported per-file options: `add-sha256-checksum`, `min-rule-length`, `no-sort`, `alt-sort`, `parse-adguard`, `localhost`, `add-checksum`, `add-timestamp`, `no-ubo-convert`, `abp-convert`, `adguard-convert`, `convert-trusted`, `keep-empty-lines`, `ignore-dot-domains`, `fix-typos`, `ignore-line-minimum`, `no-drop-covered-domains`, `no-combine-has-text`, `sort-by-domain`.
+Supported per-file options: `validate-checksum`, `validate-checksum-and-fix`, `add-sha256-checksum`, `min-rule-length`, `no-sort`, `alt-sort`, `parse-adguard`, `localhost`, `add-checksum`, `add-timestamp`, `no-ubo-convert`, `abp-convert`, `adguard-convert`, `convert-trusted`, `keep-empty-lines`, `ignore-dot-domains`, `fix-typos`, `ignore-line-minimum`, `no-drop-covered-domains`, `no-combine-has-text`, `sort-by-domain`.
 
 ### Commit Message URL Masking
 

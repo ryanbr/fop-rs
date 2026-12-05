@@ -574,3 +574,79 @@ fn check_file_validates_and_repairs_the_file_it_was_given() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `validate-checksum` and `validate-checksum-and-fix` in `.fopconfig`, in
+/// both forms the other checksum settings have: a global list of files, and a
+/// `[filename]` section. The flags were command-line only, so a repo could
+/// not keep its checking in the config the way it keeps `add-checksum`.
+#[test]
+fn the_validate_settings_work_from_the_config_file() {
+    let dir = scratch("validate-config");
+    let list = dir.join("l.txt");
+    let config = dir.join(".fopconfig");
+    let prep = || {
+        std::fs::write(&list, "[Adblock Plus 2.0]\n! Title: t\na.com##.ad\nb.com##.ad\n").unwrap();
+        std::fs::write(&config, "add-sha256-checksum = l.txt\nadd-checksum = l.txt\n").unwrap();
+        let mut c = fop();
+        c.current_dir(&dir)
+            .arg("--no-commit")
+            .arg(".")
+            .output()
+            .expect("failed to run fop");
+        // One character in front of the digest: wrong, and not repaired by
+        // the ends_with guard this used to slip past.
+        let body = std::fs::read_to_string(&list)
+            .unwrap()
+            .replace("! Checksum: ", "! Checksum: X");
+        std::fs::write(&list, body).unwrap();
+    };
+    let run = || -> (bool, String) {
+        let out = fop()
+            .current_dir(&dir)
+            .arg("--no-commit")
+            .arg(".")
+            .output()
+            .expect("failed to run fop");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+
+    // Global list form.
+    prep();
+    std::fs::write(&config, "validate-checksum = l.txt\n").unwrap();
+    let (ok, log) = run();
+    assert!(!ok, "the config key did not fail the run: {}", log);
+    assert!(log.contains("Checksum FAILED"), "{}", log);
+    assert!(log.contains("SHA256 OK"), "both headers should be reported: {}", log);
+
+    // `[filename]` section form.
+    prep();
+    std::fs::write(&config, "[l.txt]\nvalidate-checksum = true\n").unwrap();
+    let (ok, log) = run();
+    assert!(!ok, "the per-file key did not fail the run: {}", log);
+    assert!(log.contains("Checksum FAILED"), "{}", log);
+
+    // A list the settings do not name is left alone.
+    prep();
+    std::fs::write(&config, "validate-checksum = other.txt\n").unwrap();
+    let (ok, log) = run();
+    assert!(ok, "validated a file it was not asked about: {}", log);
+    assert!(!log.contains("Checksum FAILED"), "{}", log);
+
+    // And the repair form, from a section.
+    prep();
+    std::fs::write(&config, "[l.txt]\nvalidate-checksum-and-fix = true\n").unwrap();
+    let (_, fix) = run();
+    assert!(fix.contains("Checksum INVALID"), "{}", fix);
+    std::fs::write(&config, "validate-checksum = l.txt\n").unwrap();
+    let (ok, after) = run();
+    assert!(ok, "and-fix from the config left it invalid: {}{}", fix, after);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

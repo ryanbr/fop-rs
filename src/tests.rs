@@ -1345,7 +1345,7 @@ fn test_validate_checksum_does_not_follow_a_link_out_of_the_tree() {
     let locations = vec![PathBuf::from(&tree)];
     let failed = |names: &[&str]| {
         let named: Vec<String> = names.iter().map(|s| s.to_string()).collect();
-        crate::validate_named_checksums(&locations, &named, true)
+        crate::validate_named_checksums(&locations, &named, true, &ahash::AHashMap::new())
     };
 
     // the link out of the tree is not followed, so there is nothing to check
@@ -1365,7 +1365,7 @@ fn test_validate_checksum_does_not_follow_a_link_out_of_the_tree() {
     let through_link = vec![base.join("via-link")];
     let named = vec!["inside.txt".to_string()];
     assert!(
-        crate::validate_named_checksums(&through_link, &named, true),
+        crate::validate_named_checksums(&through_link, &named, true, &ahash::AHashMap::new()),
         "a link inside the tree must still be checked when the tree is reached through a link"
     );
 
@@ -1396,7 +1396,7 @@ fn test_validate_checksum_fails_on_a_missing_one() {
     let locations = vec![PathBuf::from(&dir)];
     let failed = |names: &[&str]| {
         let named: Vec<String> = names.iter().map(|s| s.to_string()).collect();
-        crate::validate_named_checksums(&locations, &named, true)
+        crate::validate_named_checksums(&locations, &named, true, &ahash::AHashMap::new())
     };
 
     assert!(!failed(&["good.txt"]), "a correct checksum passes");
