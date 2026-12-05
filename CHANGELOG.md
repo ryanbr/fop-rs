@@ -24,6 +24,16 @@ All notable changes to FOP (Filter Orderer and Preener) are documented in this f
   other way round, the checksum describes the file as it was. One upshot is
   that tampering with the SHA line already breaks the ABP checksum.
 
+- Fixed: `--validate-checksum-and-fix=` reported a checksum invalid, said it
+  was fixing it, and wrote nothing, when the existing value merely ended with
+  the correct digest -- `! Checksum: Xw7dGp...` where `w7dGp...` was right, as
+  a stray character from a bad edit or a merge leaves behind. The guard
+  against a needless rewrite asked whether the line ended with the computed
+  checksum rather than comparing the value, so the two validate modes
+  disagreed about the same file: one called it invalid, the other left it
+  alone. A correct checksum is still not rewritten, in any spacing, so no
+  list starts churning.
+
 - The sort's stale-checksum warning covers the new header. A list carrying
   `! SHA256:` that is sorted without `--add-sha256-checksum` publishes a
   digest for the text before the sort, and nothing in the run said so --

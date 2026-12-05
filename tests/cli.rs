@@ -303,3 +303,199 @@ fn a_stale_sha256_header_is_warned_about_like_the_checksum() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The four ways the two headers can stand relative to each other, and what
+/// `and-fix` does with each. The mixed cases are not symmetric: corrupting
+/// the ABP line leaves the SHA valid, because the SHA covers neither header,
+/// while corrupting the SHA line breaks both, because the ABP digest covers
+/// it. So "ABP valid, SHA stale" is reachable only by refreshing the ABP
+/// checksum afterwards -- the case that neither digest catches on its own.
+#[test]
+fn mixed_validity_between_the_two_headers_is_reported_per_header() {
+    // A list already in FOP's order, so a run rewrites nothing and the only
+    // changes to the file are the ones each case makes on purpose.
+    let seed = |name: &str| -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = scratch(name);
+        let list = dir.join("l.txt");
+        std::fs::write(&list, "[Adblock Plus 2.0]\n! Title: t\na.com##.ad\nb.com##.ad\n").unwrap();
+        (dir, list)
+    };
+    let run = |dir: &std::path::Path, args: &[&str]| -> (bool, String) {
+        let mut c = fop();
+        c.current_dir(dir).arg("--no-commit");
+        for a in args {
+            c.arg(a);
+        }
+        let out = c.arg(".").output().expect("failed to run fop");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let write_both = |dir: &std::path::Path| {
+        run(dir, &["--add-sha256-checksum=l.txt", "--add-checksum=l.txt"]);
+    };
+    let corrupt = |list: &std::path::Path, from: &str, to: &str| {
+        let body = std::fs::read_to_string(list).unwrap().replace(from, to);
+        std::fs::write(list, body).unwrap();
+    };
+
+    // Both valid.
+    let (dir, _) = seed("mix-both-ok");
+    write_both(&dir);
+    let (ok, log) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(ok, "{}", log);
+    assert!(log.contains("Checksum OK") && log.contains("SHA256 OK"), "{}", log);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // ABP checksum wrong, SHA untouched and still valid.
+    let (dir, list) = seed("mix-md5-bad");
+    write_both(&dir);
+    corrupt(&list, "! Checksum: ", "! Checksum: X");
+    let (ok, log) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(!ok, "a wrong ABP checksum passed: {}", log);
+    assert!(log.contains("Checksum FAILED"), "{}", log);
+    assert!(
+        log.contains("SHA256 OK"),
+        "the SHA should not care about the ABP line: {}",
+        log
+    );
+    let (_, fix) = run(&dir, &["--validate-checksum-and-fix=l.txt"]);
+    let (ok, after) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(ok, "and-fix left it invalid: {}{}", fix, after);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // SHA stale while the ABP checksum was refreshed over it. Repairing the
+    // SHA then invalidates the ABP digest, which the pass after it has to
+    // notice -- the whole reason the SHA goes first.
+    let (dir, list) = seed("mix-sha-stale");
+    write_both(&dir);
+    corrupt(&list, "! SHA256: ", "! SHA256: 0");
+    run(&dir, &["--add-checksum=l.txt"]);
+    let (ok, log) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(!ok, "a stale SHA header passed: {}", log);
+    assert!(log.contains("Checksum OK"), "{}", log);
+    assert!(log.contains("SHA256 FAILED"), "{}", log);
+    let (_, fix) = run(&dir, &["--validate-checksum-and-fix=l.txt"]);
+    assert!(
+        fix.contains("Checksum INVALID"),
+        "repairing the SHA left the ABP checksum stale and unnoticed: {}",
+        fix
+    );
+    let (ok, after) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(ok, "and-fix left it invalid: {}{}", fix, after);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // SHA line corrupted and nothing refreshed: both are wrong, since the ABP
+    // digest covers that line. Restoring the SHA restores the bytes the ABP
+    // checksum was computed over, so by the time it is checked it is valid.
+    let (dir, list) = seed("mix-both-bad");
+    write_both(&dir);
+    corrupt(&list, "! SHA256: ", "! SHA256: 0");
+    let (ok, log) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(!ok, "{}", log);
+    assert!(log.contains("Checksum FAILED"), "tampering with the SHA line should break the ABP checksum: {}", log);
+    assert!(log.contains("SHA256 FAILED"), "{}", log);
+    let (_, fix) = run(&dir, &["--validate-checksum-and-fix=l.txt"]);
+    let (ok, after) = run(&dir, &["--validate-checksum=l.txt"]);
+    assert!(ok, "and-fix left it invalid: {}{}", fix, after);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A checksum line whose value merely *ends* with the correct digest. The
+/// guard against a needless rewrite asked whether the line ended with the
+/// computed checksum, so a stray leading character -- a bad edit, a merge
+/// artifact -- answered yes: FOP reported the checksum invalid, said it was
+/// fixing it, and wrote nothing. The two validate modes disagreed about the
+/// same file.
+#[test]
+fn a_checksum_line_ending_with_the_right_digest_is_still_repaired() {
+    let dir = scratch("checksum-endswith");
+    let list = dir.join("l.txt");
+    std::fs::write(&list, "[Adblock Plus 2.0]\n! Title: t\na.com##.ad\nb.com##.ad\n").unwrap();
+    let run = |args: &[&str]| -> (bool, String) {
+        let mut c = fop();
+        c.current_dir(&dir).arg("--no-commit");
+        for a in args {
+            c.arg(a);
+        }
+        let out = c.arg(".").output().expect("failed to run fop");
+        (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let header = |l: &std::path::Path| -> String {
+        std::fs::read_to_string(l)
+            .unwrap()
+            .lines()
+            .find(|x| x.contains("Checksum:"))
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    run(&["--add-checksum=l.txt"]);
+    let good = header(&list);
+
+    // One character in front of an otherwise correct digest.
+    std::fs::write(
+        &list,
+        std::fs::read_to_string(&list)
+            .unwrap()
+            .replace("! Checksum: ", "! Checksum: X"),
+    )
+    .unwrap();
+    let (ok, log) = run(&["--validate-checksum=l.txt"]);
+    assert!(!ok, "a corrupted checksum passed validation: {}", log);
+
+    let (_, fix) = run(&["--validate-checksum-and-fix=l.txt"]);
+    assert_eq!(
+        header(&list),
+        good,
+        "and-fix reported the checksum invalid and left it that way: {}",
+        fix
+    );
+    let (ok, after) = run(&["--validate-checksum=l.txt"]);
+    assert!(ok, "{}{}", fix, after);
+
+    // And a file whose checksum is already right is still not rewritten, so
+    // the fix does not make every run dirty the tree.
+    let before = std::fs::read_to_string(&list).unwrap();
+    run(&["--add-checksum=l.txt"]);
+    assert_eq!(
+        before,
+        std::fs::read_to_string(&list).unwrap(),
+        "a correct checksum was rewritten anyway"
+    );
+
+    // Nor is a correct checksum written in a different shape rewritten into
+    // the canonical one. Hosts-style lists use `# checksum:` and some lists
+    // omit the space, and churning those on every run would put a line in
+    // every maintainer's diff for nothing.
+    std::fs::write(
+        &list,
+        std::fs::read_to_string(&list)
+            .unwrap()
+            .replace("! Checksum: ", "!Checksum: "),
+    )
+    .unwrap();
+    let spaced = std::fs::read_to_string(&list).unwrap();
+    run(&["--add-checksum=l.txt"]);
+    assert_eq!(
+        spaced,
+        std::fs::read_to_string(&list).unwrap(),
+        "a correct checksum in a different shape was rewritten"
+    );
+    let (ok, log) = run(&["--validate-checksum=l.txt"]);
+    assert!(ok, "the unspaced form stopped validating: {}", log);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

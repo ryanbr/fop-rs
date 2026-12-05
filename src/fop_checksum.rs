@@ -367,8 +367,16 @@ pub fn add_checksum(filename: &Path, use_hash: bool, quiet: bool, no_color: bool
     // Check if checksum would be unchanged. A second checksum line is itself
     // something to put right, so a file holding one is not left alone however
     // correct the first reads.
-    if let Some(idx) = checksum_idx {
-        if checksum_lines == 1 && lines[idx].ends_with(&checksum) {
+    if let Some(_idx) = checksum_idx {
+        // The value, compared exactly, rather than asking whether the line
+        // ends with it. A line whose value merely ends with the right digest
+        // -- `! Checksum: Xw7dGp...` for a correct `w7dGp...`, a stray
+        // character from a bad edit or a merge -- answered yes here, so FOP
+        // reported the checksum invalid, said it was fixing it, and wrote
+        // nothing. `--validate-checksum` and `--validate-checksum-and-fix`
+        // disagreed about the same file. Spacing variants still settle
+        // without a write, because the value is extracted and trimmed.
+        if checksum_lines == 1 && old_checksum.as_deref() == Some(checksum.as_str()) {
             return Ok(None);
         }
     }
